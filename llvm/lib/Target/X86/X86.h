@@ -410,6 +410,17 @@ FunctionPass *createX86FenceNonTemporalStoresLegacyPass();
 /// that are only ever called directly from it (-x86-internal-cc).
 ModulePass *createX86InternalCallContractPass();
 
+/// llvm-pe: makes the functions -x86-internal-cc covers return an aggregate
+/// of up to 16 bytes in registers instead of through a sret pointer
+/// (-x86-internal-cc-returns).
+class X86InternalReturnsPass
+    : public OptionalPassInfoMixin<X86InternalReturnsPass> {
+public:
+  /// Whether -x86-internal-cc and -x86-internal-cc-returns are on.
+  static bool isEnabled();
+  PreservedAnalyses run(Module &M, ModuleAnalysisManager &MAM);
+};
+
 /// // Analyzes and emits pseudos to support Win x64 Unwind V2.
 class X86WinEHUnwindV2Pass
     : public OptionalPassInfoMixin<X86WinEHUnwindV2Pass> {

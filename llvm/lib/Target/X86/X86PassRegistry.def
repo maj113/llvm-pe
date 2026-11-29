@@ -17,6 +17,7 @@
 #endif
 MODULE_PASS("x86-asm-printer-begin", X86AsmPrinterBeginPass())
 MODULE_PASS("x86-asm-printer-end", X86AsmPrinterEndPass())
+MODULE_PASS("x86-internal-returns", X86InternalReturnsPass())
 MODULE_PASS("x86-winehstate", X86WinEHStatePass())
 #undef MODULE_PASS
 

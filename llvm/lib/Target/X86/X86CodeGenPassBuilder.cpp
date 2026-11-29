@@ -352,6 +352,18 @@ void X86CodeGenPassBuilder::addAsmPrinterEnd(PassManagerWrapper &PMW) {
 void X86TargetMachine::registerPassBuilderCallbacks(PassBuilder &PB){
 #define GET_PASS_REGISTRY "X86PassRegistry.def"
 #include "llvm/Passes/TargetPassRegistry.inc"
+
+  // llvm-pe: internal functions return small aggregates in registers. Before
+  // argument promotion drops the sret attributes: at the start of each
+  // compile (its own internal functions) and of the full LTO link (those it
+  // internalized).
+  auto AddInternalReturns = [](ModulePassManager &MPM,
+                               OptimizationLevel Level) {
+    if (Level != OptimizationLevel::O0 && X86InternalReturnsPass::isEnabled())
+      MPM.addPass(X86InternalReturnsPass());
+  };
+  PB.registerPipelineStartEPCallback(AddInternalReturns);
+  PB.registerFullLinkTimeOptimizationEarlyEPCallback(AddInternalReturns);
 }
 
 Error X86TargetMachine::buildCodeGenPipeline(
