@@ -182,6 +182,45 @@ static void addDirtySuccessor(MachineBasicBlock &MBB,
   }
 }
 
+/// llvm-pe: whether \p MI calls a function that, with everything it calls,
+/// only runs VEX-encoded code (X86::VexOnlyAttr): entering it with dirty
+/// upper YMM state costs no SSE transition.
+static bool callsVexOnlyFunction(const MachineInstr &MI) {
+  const MachineOperand &Callee = MI.getOperand(0);
+  if (Callee.isGlobal())
+    if (const auto *F = dyn_cast<Function>(Callee.getGlobal()))
+      return F->hasFnAttribute(X86::VexOnlyAttr);
+  return false;
+}
+
+/// llvm-pe: whether all the code of \p MF, and of everything it calls, is
+/// VEX-encoded, as seen in its final instructions: its subtarget has AVX, it
+/// has no inline assembly, and each call goes to a function already marked
+/// X86::VexOnlyAttr or to the stack probe, which runs no vector code. A call
+/// of anything else (a declaration, a library routine such as memcpy that a
+/// mem intrinsic became, an indirect call) may run SSE-encoded code. Code
+/// generation runs callees first with IPRA; a callee not compiled yet is not
+/// marked, which only keeps a vzeroupper.
+static bool runsOnlyVex(const MachineFunction &MF) {
+  if (!MF.getSubtarget<X86Subtarget>().hasAVX())
+    return false;
+  for (const MachineBasicBlock &MBB : MF)
+    for (const MachineInstr &MI : MBB) {
+      if (MI.isInlineAsm())
+        return false;
+      if (!MI.isCall() || callsVexOnlyFunction(MI))
+        continue;
+      const MachineOperand &Callee = MI.getOperand(0);
+      if (Callee.isSymbol() && (StringRef(Callee.getSymbolName()) ==
+                                    "__chkstk" ||
+                                StringRef(Callee.getSymbolName()) ==
+                                    "___chkstk_ms"))
+        continue;
+      return false;
+    }
+  return true;
+}
+
 /// Loop over all of the instructions in the basic block, inserting vzeroupper
 /// instructions before function calls.
 static bool processBasicBlock(MachineBasicBlock &MBB,
@@ -209,6 +248,13 @@ static bool processBasicBlock(MachineBasicBlock &MBB,
       CurState = EXITS_CLEAN;
       continue;
     }
+
+    // llvm-pe: a call of a function that only runs VEX-encoded code needs
+    // none, and leaves the upper state as it was: the callee cleans what it
+    // dirties before it returns. Not a tail call, whose callee returns to our
+    // caller.
+    if (IsCall && !IsReturn && callsVexOnlyFunction(MI))
+      continue;
 
     // Shortcut: don't need to check regular instructions in dirty state.
     if (!IsControlFlow && CurState == EXITS_DIRTY)
@@ -345,14 +391,23 @@ static bool insertVZeroUpper(MachineFunction &MF) {
   return EverMadeChange;
 }
 
+/// Inserts the vzeroupper instructions of \p MF; under -x86-internal-cc then
+/// marks it X86::VexOnlyAttr when all it runs is VEX-encoded, for its callers.
+static bool insertVZeroUpperAndMark(MachineFunction &MF) {
+  bool Changed = insertVZeroUpper(MF);
+  if (X86::vexOnlyCalleesEnabled() && runsOnlyVex(MF))
+    MF.getFunction().addFnAttr(X86::VexOnlyAttr);
+  return Changed;
+}
+
 bool X86InsertVZeroUpperLegacy::runOnMachineFunction(MachineFunction &MF) {
-  return insertVZeroUpper(MF);
+  return insertVZeroUpperAndMark(MF);
 }
 
 PreservedAnalyses
 X86InsertVZeroUpperPass::run(MachineFunction &MF,
                              MachineFunctionAnalysisManager &MFAM) {
-  return insertVZeroUpper(MF) ? getMachineFunctionPassPreservedAnalyses()
-                                    .preserveSet<CFGAnalyses>()
-                              : PreservedAnalyses::all();
+  return insertVZeroUpperAndMark(MF) ? getMachineFunctionPassPreservedAnalyses()
+                                           .preserveSet<CFGAnalyses>()
+                                     : PreservedAnalyses::all();
 }

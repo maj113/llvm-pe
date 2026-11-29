@@ -79,6 +79,13 @@ static cl::opt<bool> InternalCCReturns(
     cl::desc("Return the sret aggregates of up to 16 bytes of functions only "
              "called directly from their module in registers (llvm-pe)"));
 
+static cl::opt<bool> VexOnlyCallees(
+    "x86-internal-cc-vex-callees", cl::init(true), cl::Hidden,
+    cl::desc("No vzeroupper before a direct call to a function that only "
+             "runs VEX-encoded code (llvm-pe)"));
+
+bool X86::vexOnlyCalleesEnabled() { return EnableInternalCC && VexOnlyCallees; }
+
 namespace {
 
 class X86InternalCallContract : public ModulePass {

@@ -410,6 +410,15 @@ FunctionPass *createX86FenceNonTemporalStoresLegacyPass();
 /// that are only ever called directly from it (-x86-internal-cc).
 ModulePass *createX86InternalCallContractPass();
 
+namespace X86 {
+/// llvm-pe: whether -x86-internal-cc and -x86-internal-cc-vex-callees are on.
+bool vexOnlyCalleesEnabled();
+/// llvm-pe: the function attribute the vzeroupper inserter gives a function
+/// whose code, and that of everything it calls, is VEX-encoded: a call of it
+/// needs no vzeroupper.
+inline constexpr char VexOnlyAttr[] = "llvm-pe-vex-only";
+} // namespace X86
+
 /// llvm-pe: makes the functions -x86-internal-cc covers return an aggregate
 /// of up to 16 bytes in registers instead of through a sret pointer
 /// (-x86-internal-cc-returns).
