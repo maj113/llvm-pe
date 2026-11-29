@@ -17,6 +17,7 @@
 #include "X86.h"
 #include "X86InstrInfo.h"
 #include "X86Subtarget.h"
+#include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/Statistic.h"
 #include "llvm/CodeGen/MachineBasicBlock.h"
@@ -33,6 +34,7 @@
 #include "llvm/IR/CallingConv.h"
 #include "llvm/IR/DebugLoc.h"
 #include "llvm/IR/Function.h"
+#include "llvm/Support/CommandLine.h"
 #include "llvm/Support/Debug.h"
 #include "llvm/Support/ErrorHandling.h"
 #include "llvm/Support/raw_ostream.h"
@@ -182,23 +184,43 @@ static void addDirtySuccessor(MachineBasicBlock &MBB,
   }
 }
 
+/// llvm-pe: routines outside the module that the user states only run
+/// VEX-encoded code and leave the upper YMM state as they found it, such as a
+/// runtime's memcpy written in assembly. The compiler cannot see their code.
+static cl::list<std::string> VexOnlySymbols(
+    "x86-vex-only-symbols", cl::CommaSeparated, cl::Hidden,
+    cl::desc("External routines that only run VEX-encoded code and leave the "
+             "upper YMM state unchanged: calls of them need no vzeroupper "
+             "under -x86-internal-cc (llvm-pe)"));
+
+static bool isVexOnlySymbol(StringRef Name) {
+  return llvm::is_contained(VexOnlySymbols, Name);
+}
+
 /// llvm-pe: whether \p MI calls a function that, with everything it calls,
-/// only runs VEX-encoded code (X86::VexOnlyAttr): entering it with dirty
-/// upper YMM state costs no SSE transition.
+/// only runs VEX-encoded code (X86::VexOnlyAttr, or a declaration or library
+/// routine in -x86-vex-only-symbols): entering it with dirty upper YMM state
+/// costs no SSE transition.
 static bool callsVexOnlyFunction(const MachineInstr &MI) {
   const MachineOperand &Callee = MI.getOperand(0);
   if (Callee.isGlobal())
     if (const auto *F = dyn_cast<Function>(Callee.getGlobal()))
-      return F->hasFnAttribute(X86::VexOnlyAttr);
+      return F->hasFnAttribute(X86::VexOnlyAttr) ||
+             (F->isDeclaration() && X86::vexOnlyCalleesEnabled() &&
+              isVexOnlySymbol(F->getName()));
+  if (Callee.isSymbol())
+    return X86::vexOnlyCalleesEnabled() &&
+           isVexOnlySymbol(Callee.getSymbolName());
   return false;
 }
 
 /// llvm-pe: whether all the code of \p MF, and of everything it calls, is
 /// VEX-encoded, as seen in its final instructions: its subtarget has AVX, it
 /// has no inline assembly, and each call goes to a function already marked
-/// X86::VexOnlyAttr or to the stack probe, which runs no vector code. A call
-/// of anything else (a declaration, a library routine such as memcpy that a
-/// mem intrinsic became, an indirect call) may run SSE-encoded code. Code
+/// X86::VexOnlyAttr, to a routine in -x86-vex-only-symbols, or to the stack
+/// probe, which runs no vector code. A call of anything else (a declaration,
+/// a library routine such as memcpy that a mem intrinsic became, an indirect
+/// call) may run SSE-encoded code. Code
 /// generation runs callees first with IPRA; a callee not compiled yet is not
 /// marked, which only keeps a vzeroupper.
 static bool runsOnlyVex(const MachineFunction &MF) {

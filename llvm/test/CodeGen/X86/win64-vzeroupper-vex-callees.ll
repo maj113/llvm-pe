@@ -1,6 +1,7 @@
 ; RUN: llc -mtriple=x86_64-pc-windows-msvc -mattr=+avx -x86-internal-cc < %s | FileCheck %s
 ; RUN: llc -mtriple=x86_64-pc-windows-msvc -mattr=+avx -x86-internal-cc -x86-internal-cc-vex-callees=false < %s | FileCheck %s --check-prefix=OFF
 ; RUN: llc -mtriple=x86_64-pc-windows-msvc -mattr=+avx < %s | FileCheck %s --check-prefix=OFF
+; RUN: llc -mtriple=x86_64-pc-windows-msvc -mattr=+avx -x86-internal-cc -x86-vex-only-symbols=memcpy,ext < %s | FileCheck %s --check-prefix=LIST
 
 ; llvm-pe: under -x86-internal-cc, a direct call of a function whose final
 ; code, and that of everything it calls, is VEX-encoded needs no vzeroupper.
@@ -69,3 +70,17 @@ define void @caller(ptr %p, ptr %q, i64 %n) nounwind {
 ; OFF-LABEL: caller:
 ; OFF: vzeroupper
 ; OFF-NEXT: callq leaf
+
+; -x86-vex-only-symbols states that memcpy and ext only run VEX code: their
+; callers are marked too, and only the inline assembly and the return keep a
+; vzeroupper.
+; LIST-LABEL: caller:
+; LIST: vmulps
+; LIST-NOT: vzeroupper
+; LIST: callq copies
+; LIST: vzeroupper
+; LIST-NEXT: callq asm
+; LIST-NOT: vzeroupper
+; LIST: callq ext
+; LIST: vzeroupper
+; LIST-NEXT: retq
