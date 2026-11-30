@@ -3,11 +3,13 @@
 # Linux toolchain; see BOOTSTRAP_LINUX_SHA256): ThinLTO, no stack protector, and
 # the code generation MaiCord uses for itself (each job's LLVM_OPTIONS and
 # LINK_OPTIONS, without unwind tables). A bootstrap that does not know those
-# options first builds a stage 1 of this fork without them.
-#   windows  clang-cl, lld-link and llvm-lib with clang's core, x86 and Windows
-#            resource headers: rpmalloc, /GS-, static MSVC runtime, Haswell, -O3.
+# options first builds a stage 1 of this fork without them. Both target x86-64
+# and AArch64 (MaiCord's Android build: arm64 objects and ELF shared objects).
+#   windows  clang-cl, lld-link, ld.lld and llvm-lib with clang's core, x86, Arm
+#            and Windows resource headers: rpmalloc, /GS-, static MSVC runtime,
+#            Haswell, -O3.
 #   linux    clang (and clang++), ld.lld, llvm-ar (and llvm-ranlib) with clang's
-#            core, x86 and utility resource headers: -fno-stack-protector.
+#            core, x86, Arm and utility resource headers: -fno-stack-protector.
 # A toolchain-* tag push publishes both archives and their SHA-256 files as one
 # GitHub release (the publish job, the only one that can write); a manual run
 # only uploads them as workflow artifacts.
@@ -210,7 +212,7 @@ jobs:
             '-DLLVM_PARALLEL_LINK_JOBS=2',
             '-DLLVM_ENABLE_RPMALLOC=ON',
             '-DLLVM_ENABLE_PROJECTS=clang;lld',
-            '-DLLVM_TARGETS_TO_BUILD=X86',
+            '-DLLVM_TARGETS_TO_BUILD=X86;AArch64',
             '-DLLVM_ENABLE_ASSERTIONS=OFF',
             '-DLLVM_INCLUDE_TESTS=OFF',
             '-DLLVM_INCLUDE_BENCHMARKS=OFF',
@@ -221,7 +223,6 @@ jobs:
             '-DCLANG_ENABLE_CIR=OFF',
             '-DCLANG_ENABLE_STATIC_ANALYZER=OFF',
             '-DCLANG_ENABLE_OBJC_REWRITER=OFF',
-            '-DLLD_ENABLE_ELF=OFF',
             '-DLLD_ENABLE_MACHO=OFF',
             '-DLLD_ENABLE_MINGW=OFF',
             '-DLLD_ENABLE_WASM=OFF',
@@ -259,19 +260,21 @@ jobs:
           $build = Join-Path $env:GITHUB_WORKSPACE 'build'
           $stage = Join-Path $env:RUNNER_TEMP 'llvm-pe'
           $bin = New-Item -ItemType Directory -Force -Path (Join-Path $stage 'bin')
-          # Only what MaiCord runs. clang-cl, lld-link and llvm-lib pick their mode from the
-          # executable name, so each is a renamed copy of the multi-call binary.
+          # Only what MaiCord runs. clang-cl, lld-link, ld.lld and llvm-lib pick their mode from
+          # the executable name, so each is a renamed copy of the multi-call binary.
           $tools = [ordered]@{
             'clang-cl.exe' = 'clang.exe'
             'lld-link.exe' = 'lld.exe'
+            'ld.lld.exe' = 'lld.exe'
             'llvm-lib.exe' = 'llvm-ar.exe'
           }
           foreach ($tool in $tools.GetEnumerator()) {
             Copy-Item -LiteralPath (Join-Path $build "bin\$($tool.Value)") -Destination (Join-Path $bin $tool.Key)
           }
-          # clang's resource headers for x86-64 Windows: the freestanding C headers, the x86
-          # intrinsics, and the intrin.h/vadefs.h wrappers over the MSVC headers.
-          foreach ($component in 'core', 'x86', 'windows', 'utility') {
+          # clang's resource headers for x86-64 Windows and AArch64 Android: the freestanding C
+          # headers, the x86 intrinsics, the intrin.h/vadefs.h wrappers over the MSVC headers,
+          # and the Arm intrinsics (arm_acle.h, arm_neon.h, arm_fp16.h; arm_sve.h and the rest).
+          foreach ($component in 'core', 'x86', 'arm-common', 'aarch64', 'windows', 'utility') {
             cmake --install $build --prefix $stage --component "$component-resource-headers"
             if ($LASTEXITCODE -ne 0) { throw "Installing the $component resource headers failed with exit code $LASTEXITCODE." }
           }
@@ -302,6 +305,22 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'The packaged lld-link failed.' }
           $result = & "$smoke\smoke.exe"
           if ($LASTEXITCODE -ne 0 -or $result -ne '1') { throw "The smoke test printed '$result' (exit code $LASTEXITCODE)." }
+          # Android arm64: a NEON function compiled by the GNU-style driver (MaiCord runs clang-cl.exe
+          # under the name clang.exe) and linked by ld.lld into an AArch64 ELF shared object.
+          Set-Content -LiteralPath "$smoke\neon.c" -Value @(
+            '#include <arm_neon.h>',
+            'int sum4(const int *p) { return vaddvq_s32(vld1q_s32(p)); }')
+          & (Join-Path $bin 'clang-cl.exe') --driver-mode=gcc --target=aarch64-linux-android33 -ffreestanding -O2 -fPIC `
+            -c "$smoke\neon.c" -o "$smoke\neon.o"
+          if ($LASTEXITCODE -ne 0) { throw 'The packaged clang cannot compile NEON code for Android arm64.' }
+          & (Join-Path $bin 'ld.lld.exe') -shared -nostdlib --no-undefined -z max-page-size=16384 -soname libneon.so `
+            -o "$smoke\libneon.so" "$smoke\neon.o"
+          if ($LASTEXITCODE -ne 0) { throw 'The packaged ld.lld failed.' }
+          # e_type ET_DYN (3) and e_machine EM_AARCH64 (183), little-endian.
+          $elf = [IO.File]::ReadAllBytes("$smoke\libneon.so")
+          if ($elf[16] -ne 3 -or $elf[17] -ne 0 -or $elf[18] -ne 183 -or $elf[19] -ne 0) {
+            throw 'ld.lld did not write an AArch64 shared object.'
+          }
 
           $zip = Join-Path $env:GITHUB_WORKSPACE $env:ASSET
           # 7-Zip writes portable '/' entry separators; Expand-Archive and unzip both read them.
@@ -329,7 +348,8 @@ jobs:
   # and llvm-ranlib indexes them; the ABI checks compile the system's library headers, which include clang's core
   # resource headers (stddef.h, stdarg.h, stdint.h, limits.h). MaiCord links with -nostdlib: no compiler-rt. The x86
   # and utility resource headers are for the next release, which this toolchain builds: LLVM includes <cpuid.h> and
-  # <immintrin.h> (which includes <mm_malloc.h>).
+  # <immintrin.h> (which includes <mm_malloc.h>). The AArch64 target and the Arm resource headers (arm_neon.h) are for
+  # MaiCord's Android build.
   linux:
     name: Linux x86-64
     if: github.repository == 'maj113/llvm-pe'
@@ -493,8 +513,8 @@ jobs:
             # ThinLTO backend.
             "-DCMAKE_EXE_LINKER_FLAGS=-Wl,--strip-all $LINK_OPTIONS"
             '-DLLVM_ENABLE_PROJECTS=clang;lld'
-            -DLLVM_TARGETS_TO_BUILD=X86
-            '-DLLVM_DISTRIBUTION_COMPONENTS=clang;lld;llvm-ar;llvm-ranlib;core-resource-headers;x86-resource-headers;utility-resource-headers'
+            '-DLLVM_TARGETS_TO_BUILD=X86;AArch64'
+            '-DLLVM_DISTRIBUTION_COMPONENTS=clang;lld;llvm-ar;llvm-ranlib;core-resource-headers;x86-resource-headers;arm-common-resource-headers;aarch64-resource-headers;utility-resource-headers'
             # clang++ beside clang, but no clang-cl or clang-cpp.
             -DCLANG_LINKS_TO_CREATE=clang++
             -DLLVM_ENABLE_ASSERTIONS=OFF
@@ -540,8 +560,9 @@ jobs:
           done
           ls -lA "$bin"
           includes=("$stage"/lib/clang/*/include)
-          if [ "${#includes[@]}" != 1 ] || [ ! -f "${includes[0]}/stddef.h" ] || [ ! -f "${includes[0]}/cpuid.h" ]; then
-            echo "Expected one clang resource include directory with stddef.h and cpuid.h." >&2
+          if [ "${#includes[@]}" != 1 ] || [ ! -f "${includes[0]}/stddef.h" ] || [ ! -f "${includes[0]}/cpuid.h" ] ||
+            [ ! -f "${includes[0]}/arm_neon.h" ]; then
+            echo "Expected one clang resource include directory with stddef.h, cpuid.h and arm_neon.h." >&2
             exit 1
           fi
 
@@ -581,6 +602,21 @@ jobs:
           result="$("$smoke/hosted")"
           if [ "$result" != 16 ]; then
             echo "The hosted smoke program printed '$result', not 16." >&2
+            exit 1
+          fi
+          # Android arm64: a NEON function linked by ld.lld into an AArch64 ELF shared object (e_type ET_DYN = 3,
+          # e_machine EM_AARCH64 = 183).
+          cat > "$smoke/neon.c" <<'EOF'
+          #include <arm_neon.h>
+          int sum4(const int *p) { return vaddvq_s32(vld1q_s32(p)); }
+          EOF
+          "$bin/clang" --target=aarch64-linux-android33 -ffreestanding -O2 -fPIC -c "$smoke/neon.c" -o "$smoke/neon.o"
+          "$bin/ld.lld" -shared -nostdlib --no-undefined -z max-page-size=16384 -soname libneon.so \
+            -o "$smoke/libneon.so" "$smoke/neon.o"
+          elf_type="$(od -An -tu2 -j16 -N2 "$smoke/libneon.so" | tr -d ' ')"
+          elf_machine="$(od -An -tu2 -j18 -N2 "$smoke/libneon.so" | tr -d ' ')"
+          if [ "$elf_type" != 3 ] || [ "$elf_machine" != 183 ]; then
+            echo "ld.lld wrote e_type $elf_type and e_machine $elf_machine, not an AArch64 shared object." >&2
             exit 1
           fi
 
@@ -637,8 +673,8 @@ jobs:
           done
           linux_host="clang from $BOOTSTRAP_LINUX_TAG"
           if [ -z "$BOOTSTRAP_LINUX_SHA256" ]; then linux_host="the runner's distribution clang"; fi
-          notes="x86-64 toolchains built from $GITHUB_REPOSITORY@$GITHUB_SHA (X86 target, Release, ThinLTO):
-          - llvm-pe-x86_64-windows.zip: clang-cl, lld-link and llvm-lib (static MSVC runtime, rpmalloc allocator, /GS-), built by clang-cl from $BOOTSTRAP_TAG.
+          notes="x86-64 toolchains built from $GITHUB_REPOSITORY@$GITHUB_SHA (X86 and AArch64 targets, Release, ThinLTO):
+          - llvm-pe-x86_64-windows.zip: clang-cl, lld-link, ld.lld and llvm-lib (static MSVC runtime, rpmalloc allocator, /GS-), built by clang-cl from $BOOTSTRAP_TAG.
           - llvm-pe-x86_64-linux.tar.xz: clang, clang++, ld.lld, llvm-ar and llvm-ranlib (-fno-stack-protector), built by $linux_host."
           gh release create "$GITHUB_REF_NAME" "${assets[@]}" "${assets[@]/%/.sha256}" \
             --repo "$GITHUB_REPOSITORY" \
