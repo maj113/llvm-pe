@@ -5,7 +5,7 @@
 # LINK_OPTIONS, without unwind tables). A bootstrap that does not know those
 # options first builds a stage 1 of this fork without them.
 #   windows  clang-cl, lld-link and llvm-lib with clang's core, x86 and Windows
-#            resource headers: rpmalloc, /GS-, static MSVC runtime.
+#            resource headers: rpmalloc, /GS-, static MSVC runtime, Haswell, -O3.
 #   linux    clang (and clang++), ld.lld, llvm-ar (and llvm-ranlib) with clang's
 #            core, x86 and utility resource headers: -fno-stack-protector.
 # A toolchain-* tag push publishes both archives and their SHA-256 files as one
@@ -28,10 +28,11 @@ concurrency:
 
 env:
   # The host compilers: releases of the fork, not the runner's LLVM. A new release normally moves both tags to its
-  # predecessor and the SHA-256 pins to that release's assets. Windows stays on toolchain-2026.10.28.2 for now: the
-  # clang-cl of toolchain-2026.11.08 ends in an access violation on a fatal error, which CMake's checks provoke.
-  BOOTSTRAP_TAG: toolchain-2026.10.28.2
-  BOOTSTRAP_SHA256: 5c88e1e44764e3ff5a38d0bbff5538a5ac60896ec1476baf591e57c008e9ecd9
+  # predecessor and the SHA-256 pins to that release's assets. Windows skipped toolchain-2026.11.08, whose clang-cl
+  # ends in an access violation on a fatal error, which CMake's checks provoke; toolchain-2026.11.29 configures and
+  # builds this fork.
+  BOOTSTRAP_TAG: toolchain-2026.11.29
+  BOOTSTRAP_SHA256: e285fc877ffd0dfc1ac8ca8a354dfd18a026bd1b54f0f7afcb68448f7b294a78
   # BOOTSTRAP_LINUX_SHA256 is empty only for a tag without llvm-pe-x86_64-linux.tar.xz (one from before
   # toolchain-2026.11.08): the Linux job then builds with the runner's own clang.
   BOOTSTRAP_LINUX_TAG: toolchain-2026.11.08
@@ -47,9 +48,13 @@ jobs:
       ASSET: llvm-pe-x86_64-windows.zip
       # The release's own code generation, as MaiCord builds its own (cmake/build_contract.cmake): IPRA on register
       # masks, 1-byte function alignment and the internal call contract in every ThinLTO backend, which also needs the
-      # unwind tables off (LLVM_PE_NO_UNWIND_TABLES), and lld-link's branch relaxation.
+      # unwind tables off (LLVM_PE_NO_UNWIND_TABLES), no 16-byte loop alignment (an option of the link's code
+      # generation only), and lld-link's branch relaxation.
       LLVM_OPTIONS: -mllvm -enable-ipra -mllvm -x86-ipra-nocsr=false -mllvm -x86-function-alignment=1 -mllvm -x86-internal-cc
-      LINK_OPTIONS: /mllvm:-enable-ipra /mllvm:-x86-ipra-nocsr=false /mllvm:-x86-function-alignment=1 /mllvm:-x86-internal-cc /OPT:LLDBRANCHRELAX
+      LINK_OPTIONS: /mllvm:-enable-ipra /mllvm:-x86-ipra-nocsr=false /mllvm:-x86-function-alignment=1 /mllvm:-x86-internal-cc /mllvm:-align-loops=1 /OPT:LLDBRANCHRELAX
+      # MaiCord's processor floor and speed policy: Haswell without AVX2 and FMA (FMA would also change rounding of the
+      # compiler's own floating-point heuristics), no contraction, -O3 in the compiles and the ThinLTO backends.
+      TARGET_OPTIONS: /clang:-march=haswell /clang:-mno-avx2 /clang:-mno-fma /clang:-ffp-contract=off
     steps:
       - name: Validate tag
         if: github.event_name == 'push'
@@ -225,14 +230,19 @@ jobs:
             '-DLLVM_ENABLE_ZLIB=OFF',
             '-DLLVM_ENABLE_ZSTD=OFF',
             '-DLLVM_PE_NO_UNWIND_TABLES=ON',
-            "-DCMAKE_EXE_LINKER_FLAGS=$env:LINK_OPTIONS",
+            # -O3 after /O2 (which keeps its /Oi /Oy /GF /Gy parts), as MaiCord's speed policy; the ThinLTO
+            # backends run at -O3 too.
+            '-DCMAKE_C_FLAGS_RELEASE=/O2 /Ob2 /clang:-O3 /DNDEBUG',
+            '-DCMAKE_CXX_FLAGS_RELEASE=/O2 /Ob2 /clang:-O3 /DNDEBUG',
+            "-DCMAKE_EXE_LINKER_FLAGS=$env:LINK_OPTIONS /opt:lldlto=3",
             # CMake's compiler checks would link with /debug, which /OPT:LLDBRANCHRELAX rejects.
             '-DCMAKE_TRY_COMPILE_CONFIGURATION=Release')
           # No stack buffer security cookies: CMake prepends CFLAGS/CXXFLAGS to the flags every
           # compile uses, and stack protection is a per-function attribute in the bitcode, so the
-          # ThinLTO links follow it too. The release options go to every compile as well.
-          $env:CFLAGS = "/GS- $env:LLVM_OPTIONS"
-          $env:CXXFLAGS = "/GS- $env:LLVM_OPTIONS"
+          # ThinLTO links follow it too, as they follow the target. The release options go to every
+          # compile as well.
+          $env:CFLAGS = "/GS- $env:TARGET_OPTIONS $env:LLVM_OPTIONS"
+          $env:CXXFLAGS = "/GS- $env:TARGET_OPTIONS $env:LLVM_OPTIONS"
           cmake -G Ninja -S llvm -B build @options
           if ($LASTEXITCODE -ne 0) { throw "cmake failed with exit code $LASTEXITCODE." }
 
