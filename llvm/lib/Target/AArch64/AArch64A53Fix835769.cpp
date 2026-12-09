@@ -6,10 +6,10 @@
 //
 //===----------------------------------------------------------------------===//
 // This pass changes code to work around Cortex-A53 erratum 835769.
-// It works around it by inserting a nop instruction in code sequences that
-// in some circumstances may trigger the erratum.
-// It inserts a nop instruction between a sequence of the following 2 classes
-// of instructions:
+// It works around it by separating code sequences that in some
+// circumstances may trigger the erratum: llvm-pe moves a neighbouring
+// independent instruction between them where it can, else it inserts a nop.
+// The sequence is the following 2 classes of instructions:
 // instr 1: mem-instr (including loads, stores and prefetches).
 // instr 2: non-SIMD integer multiply-accumulate writing 64-bit X registers.
 //===----------------------------------------------------------------------===//
@@ -30,6 +30,8 @@ using namespace llvm;
 #define DEBUG_TYPE "aarch64-fix-cortex-a53-835769"
 
 STATISTIC(NumNopsAdded, "Number of Nops added to work around erratum 835769");
+STATISTIC(NumMoved, "Number of instructions moved to work around erratum "
+                    "835769 instead of a nop");
 
 //===----------------------------------------------------------------------===//
 // Helper functions
@@ -188,6 +190,70 @@ static MachineInstr *getLastNonPseudo(MachineBasicBlock &MBB,
   return nullptr;
 }
 
+/// llvm-pe: whether \p A and \p B, adjacent in this order, can trade places:
+/// neither reads or writes a register that the other writes, and \p Moved
+/// (the one that moves next to the multiply-accumulate) is a plain
+/// computation: no memory access, no control flow, no side effects, no frame
+/// setup or destruction (its CFI would follow it), and no multiply-accumulate
+/// itself.
+static bool canSwap(const MachineInstr &A, const MachineInstr &B,
+                    const MachineInstr &Moved, const TargetRegisterInfo *TRI) {
+  if (Moved.isPseudo() || Moved.isMetaInstruction() || Moved.isCall() ||
+      Moved.isBranch() || Moved.isTerminator() || Moved.isInlineAsm() ||
+      Moved.hasUnmodeledSideEffects() || Moved.hasOrderedMemoryRef() ||
+      Moved.isBundled() ||
+      Moved.getFlag(MachineInstr::FrameSetup) ||
+      Moved.getFlag(MachineInstr::FrameDestroy) ||
+      isFirstInstructionInSequence(const_cast<MachineInstr *>(&Moved)) ||
+      isSecondInstructionInSequence(const_cast<MachineInstr *>(&Moved)))
+    return false;
+  // A register that one of them writes, or reads for the last time (a kill
+  // flag that would be wrong after the swap), must not appear in the other.
+  auto Conflicts = [TRI](const MachineInstr &X, const MachineInstr &Y) {
+    for (const MachineOperand &D : X.operands()) {
+      if (D.isRegMask())
+        return true;
+      if (!D.isReg() || !D.getReg() || !(D.isDef() || D.isKill()))
+        continue;
+      for (const MachineOperand &O : Y.operands())
+        if (O.isRegMask() ||
+            (O.isReg() && O.getReg() && TRI->regsOverlap(D.getReg(),
+                                                         O.getReg())))
+          return true;
+    }
+    return false;
+  };
+  return !Conflicts(A, B) && !Conflicts(B, A);
+}
+
+/// llvm-pe: separates the memory instruction \p Mem from the multiply-
+/// accumulate \p MAcc (in \p MBB) that is the next instruction after it by
+/// moving one between them, which costs no code: the instruction after
+/// \p MAcc moves before it, or, when \p Mem is right before \p MAcc in the
+/// same block, the instruction before \p Mem moves after it. Returns false
+/// when neither can move.
+static bool separateByMove(MachineBasicBlock &MBB, MachineInstr &Mem,
+                          MachineInstr &MAcc, const TargetRegisterInfo *TRI) {
+  MachineBasicBlock::instr_iterator MemI = Mem.getIterator();
+  MachineBasicBlock::instr_iterator MAccI = MAcc.getIterator();
+  if (Mem.getParent() == &MBB && std::next(MemI) == MAccI &&
+      MemI != MBB.instr_begin()) {
+    MachineInstr &Prev = *std::prev(MemI);
+    if (canSwap(Prev, Mem, Prev, TRI)) {
+      MBB.splice(MAccI, &MBB, Prev.getIterator());
+      ++NumMoved;
+      return true;
+    }
+  }
+  MachineBasicBlock::instr_iterator NextI = std::next(MAccI);
+  if (NextI != MBB.instr_end() && canSwap(MAcc, *NextI, *NextI, TRI)) {
+    MBB.splice(MAccI, &MBB, NextI);
+    ++NumMoved;
+    return true;
+  }
+  return false;
+}
+
 static void insertNopBeforeInstruction(MachineBasicBlock &MBB, MachineInstr* MI,
                                        const TargetInstrInfo *TII) {
   // If we are the first instruction of the block, put the NOP at the end of
@@ -213,8 +279,9 @@ bool AArch64A53Fix835769Impl::runOnBasicBlock(MachineBasicBlock &MBB) {
   // First, scan the basic block, looking for a sequence of 2 instructions
   // that match the conditions under which the erratum may trigger.
 
-  // List of terminating instructions in matching sequences
-  std::vector<MachineInstr*> Sequences;
+  // List of the sequences found: their memory and multiply-accumulate
+  // instructions.
+  std::vector<std::pair<MachineInstr *, MachineInstr *>> Sequences;
   unsigned Idx = 0;
   MachineInstr *PrevInstr = nullptr;
 
@@ -236,7 +303,7 @@ bool AArch64A53Fix835769Impl::runOnBasicBlock(MachineBasicBlock &MBB) {
           isSecondInstructionInSequence(CurrInstr)) {
         LLVM_DEBUG(dbgs() << "   ** pattern found at Idx " << Idx << "!\n");
         (void) Idx;
-        Sequences.push_back(CurrInstr);
+        Sequences.push_back({PrevInstr, CurrInstr});
       }
     }
     if (!CurrInstr->isPseudo())
@@ -247,9 +314,13 @@ bool AArch64A53Fix835769Impl::runOnBasicBlock(MachineBasicBlock &MBB) {
   LLVM_DEBUG(dbgs() << "Scan complete, " << Sequences.size()
                     << " occurrences of pattern found.\n");
 
-  // Then update the basic block, inserting nops between the detected sequences.
-  for (auto &MI : Sequences) {
+  // Then update the basic block, moving an instruction or inserting a nop
+  // between the detected sequences.
+  const TargetRegisterInfo *TRI = MBB.getParent()->getSubtarget().getRegisterInfo();
+  for (auto [Mem, MI] : Sequences) {
     Changed = true;
+    if (separateByMove(MBB, *Mem, *MI, TRI))
+      continue;
     insertNopBeforeInstruction(MBB, MI, TII);
   }
 

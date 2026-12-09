@@ -498,11 +498,12 @@ block1:
   %ret = add nsw i64 %tmp, %add
   ret i64 %ret
 }
+; llvm-pe: the adrp after the madd moves before it instead of a nop.
 ; CHECK-LABEL:	fall_through
 ; CHECK:	ldr
-; CHECK-NEXT:	nop
 ; CHECK-NEXT:	.Ltmp
 ; CHECK-NEXT: 	%bb.
+; CHECK-NEXT: 	adrp
 ; CHECK-NEXT: 	madd
 ; CHECK-NOWORKAROUND-LABEL:	fall_through
 ; CHECK-NOWORKAROUND: 	ldr
@@ -525,4 +526,5 @@ attributes #2 = { nounwind }
 
 
 ; CHECK-LABEL: ... Statistics Collected ...
-; CHECK: 11 aarch64-fix-cortex-a53-835769 - Number of Nops added to work around erratum 835769
+; CHECK: 1 aarch64-fix-cortex-a53-835769 - Number of instructions moved to work around erratum 835769 instead of a nop
+; CHECK: 10 aarch64-fix-cortex-a53-835769 - Number of Nops added to work around erratum 835769

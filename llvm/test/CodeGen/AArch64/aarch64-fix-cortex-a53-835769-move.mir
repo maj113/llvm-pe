@@ -1,0 +1,73 @@
+# RUN: llc -mtriple=aarch64-linux-gnu -mattr=+fix-cortex-a53-835769 -run-pass=aarch64-fix-cortex-a53-835769-pass -verify-machineinstrs %s -o - | FileCheck %s
+
+# llvm-pe: the erratum 835769 workaround separates a memory instruction and the
+# 64-bit multiply-accumulate after it with an independent neighbouring
+# instruction where one can move, and with a nop only where none can.
+
+---
+# The add before the load moves after it.
+# CHECK-LABEL: name: before
+# CHECK:       $x8 = LDRXui $x2, 0
+# CHECK-NEXT:  $x9 = ADDXri $x3, 1, 0
+# CHECK-NEXT:  $x0 = MADDXrrr $x8, $x1, $x0
+name: before
+tracksRegLiveness: true
+body: |
+  bb.0:
+    liveins: $x0, $x1, $x2, $x3
+    $x9 = ADDXri $x3, 1, 0
+    $x8 = LDRXui $x2, 0
+    $x0 = MADDXrrr $x8, $x1, $x0
+    RET_ReallyLR implicit $x0, implicit $x9
+...
+---
+# The add after the madd moves before it.
+# CHECK-LABEL: name: after
+# CHECK:       $x8 = LDRXui $x2, 0
+# CHECK-NEXT:  $x9 = ADDXri $x3, 1, 0
+# CHECK-NEXT:  $x0 = MADDXrrr $x8, $x1, $x0
+name: after
+tracksRegLiveness: true
+body: |
+  bb.0:
+    liveins: $x0, $x1, $x2, $x3
+    $x8 = LDRXui $x2, 0
+    $x0 = MADDXrrr $x8, $x1, $x0
+    $x9 = ADDXri $x3, 1, 0
+    RET_ReallyLR implicit $x0, implicit $x9
+...
+---
+# Neither neighbour can move: the add before the load writes the load's base
+# register, and the add after the madd overwrites one of its operands.
+# CHECK-LABEL: name: dependent
+# CHECK:       $x8 = LDRXui $x2, 0
+# CHECK-NEXT:  NOP
+# CHECK-NEXT:  $x0 = MADDXrrr $x8, $x1, $x0
+name: dependent
+tracksRegLiveness: true
+body: |
+  bb.0:
+    liveins: $x0, $x1, $x2, $x3
+    $x2 = ADDXri $x3, 1, 0
+    $x8 = LDRXui $x2, 0
+    $x0 = MADDXrrr $x8, $x1, $x0
+    $x1 = ADDXri $x3, 2, 0
+    RET_ReallyLR implicit $x0, implicit $x1
+...
+---
+# A store before and after: no candidate, a nop.
+# CHECK-LABEL: name: memory
+# CHECK:       $x8 = LDRXui $x2, 0
+# CHECK-NEXT:  NOP
+# CHECK-NEXT:  $x0 = MADDXrrr $x8, $x1, $x0
+name: memory
+tracksRegLiveness: true
+body: |
+  bb.0:
+    liveins: $x0, $x1, $x2, $x3
+    STRXui $x3, $x2, 1
+    $x8 = LDRXui $x2, 0
+    $x0 = MADDXrrr $x8, $x1, $x0
+    STRXui $x0, $x2, 2
+    RET_ReallyLR implicit $x0
+...
