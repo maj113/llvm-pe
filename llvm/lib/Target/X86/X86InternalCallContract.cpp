@@ -80,11 +80,15 @@ static cl::opt<bool> InternalCCReturns(
              "called directly from their module in registers (llvm-pe)"));
 
 static cl::opt<bool> VexOnlyCallees(
-    "x86-internal-cc-vex-callees", cl::init(true), cl::Hidden,
+    "x86-vex-only-callees", cl::Hidden,
     cl::desc("No vzeroupper before a direct call to a function that only "
-             "runs VEX-encoded code (llvm-pe)"));
+             "runs VEX-encoded code, on any x86-64 target (llvm-pe; default: "
+             "on with -x86-internal-cc)"));
 
-bool X86::vexOnlyCalleesEnabled() { return EnableInternalCC && VexOnlyCallees; }
+bool X86::vexOnlyCalleesEnabled() {
+  return VexOnlyCallees.getNumOccurrences() ? VexOnlyCallees
+                                            : EnableInternalCC;
+}
 
 namespace {
 

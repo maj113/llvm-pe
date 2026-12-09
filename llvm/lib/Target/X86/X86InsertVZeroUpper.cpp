@@ -191,7 +191,7 @@ static cl::list<std::string> VexOnlySymbols(
     "x86-vex-only-symbols", cl::CommaSeparated, cl::Hidden,
     cl::desc("External routines that only run VEX-encoded code and leave the "
              "upper YMM state unchanged: calls of them need no vzeroupper "
-             "under -x86-internal-cc (llvm-pe)"));
+             "with -x86-vex-only-callees (llvm-pe)"));
 
 static bool isVexOnlySymbol(StringRef Name) {
   return llvm::is_contained(VexOnlySymbols, Name);
@@ -413,7 +413,7 @@ static bool insertVZeroUpper(MachineFunction &MF) {
   return EverMadeChange;
 }
 
-/// Inserts the vzeroupper instructions of \p MF; under -x86-internal-cc then
+/// Inserts the vzeroupper instructions of \p MF; under -x86-vex-only-callees
 /// marks it X86::VexOnlyAttr when all it runs is VEX-encoded, for its callers.
 static bool insertVZeroUpperAndMark(MachineFunction &MF) {
   bool Changed = insertVZeroUpper(MF);

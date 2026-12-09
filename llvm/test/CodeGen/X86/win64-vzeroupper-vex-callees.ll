@@ -1,10 +1,14 @@
 ; RUN: llc -mtriple=x86_64-pc-windows-msvc -mattr=+avx -x86-internal-cc < %s | FileCheck %s
-; RUN: llc -mtriple=x86_64-pc-windows-msvc -mattr=+avx -x86-internal-cc -x86-internal-cc-vex-callees=false < %s | FileCheck %s --check-prefix=OFF
+; RUN: llc -mtriple=x86_64-pc-windows-msvc -mattr=+avx -x86-internal-cc -x86-vex-only-callees=false < %s | FileCheck %s --check-prefix=OFF
 ; RUN: llc -mtriple=x86_64-pc-windows-msvc -mattr=+avx < %s | FileCheck %s --check-prefix=OFF
 ; RUN: llc -mtriple=x86_64-pc-windows-msvc -mattr=+avx -x86-internal-cc -x86-vex-only-symbols=memcpy,ext < %s | FileCheck %s --check-prefix=LIST
+; RUN: llc -mtriple=x86_64-unknown-linux-gnu -mattr=+avx -x86-vex-only-callees < %s | FileCheck %s
+; RUN: llc -mtriple=x86_64-unknown-linux-gnu -mattr=+avx < %s | FileCheck %s --check-prefix=OFF
+; RUN: llc -mtriple=x86_64-unknown-linux-gnu -mattr=+avx -x86-vex-only-callees -x86-vex-only-symbols=memcpy,ext < %s | FileCheck %s --check-prefix=LIST
 
-; llvm-pe: under -x86-internal-cc, a direct call of a function whose final
-; code, and that of everything it calls, is VEX-encoded needs no vzeroupper.
+; llvm-pe: under -x86-vex-only-callees (on by default with -x86-internal-cc),
+; a direct call of a function whose final code, and that of everything it
+; calls, is VEX-encoded needs no vzeroupper, on Windows and SysV alike.
 ; The callees come first: code generation marks a function after its own
 ; vzeroupper insertion, so its callers see the mark.
 
