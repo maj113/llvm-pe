@@ -545,6 +545,9 @@ namespace llvm {
     /// Returns true if lowering to a jump table is allowed.
     bool areJTsAllowed(const Function *Fn) const override;
 
+    /// llvm-pe: -x86-minsize-jump-table-entries in minsize functions.
+    unsigned getMinimumJumpTableEntries() const override;
+
     MVT getPreferredSwitchConditionType(LLVMContext &Context,
                                         EVT ConditionVT) const override;
 

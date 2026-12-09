@@ -37038,6 +37038,12 @@ bool X86TargetLowering::areJTsAllowed(const Function *Fn) const {
   return TargetLowering::areJTsAllowed(Fn);
 }
 
+unsigned X86TargetLowering::getMinimumJumpTableEntries() const {
+  if (unsigned N = Subtarget.getMinimumJumpTableEntries())
+    return N;
+  return TargetLowering::getMinimumJumpTableEntries();
+}
+
 MVT X86TargetLowering::getPreferredSwitchConditionType(LLVMContext &Context,
                                                        EVT ConditionVT) const {
   // Avoid 8 and 16 bit types because they increase the chance for unnecessary

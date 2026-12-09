@@ -52,6 +52,15 @@
 
 using namespace llvm;
 
+// llvm-pe: a switch in a minsize function becomes a jump table only with at
+// least this many cases (0: the generic -min-jump-table-entries). Below it a
+// compare tree is smaller than the table, its relocations and the indirect
+// jump.
+static cl::opt<unsigned> MinSizeJumpTableEntries(
+    "x86-minsize-jump-table-entries", cl::init(0), cl::Hidden,
+    cl::desc("Set minimum number of entries to use a jump table in minsize "
+             "functions (llvm-pe)"));
+
 extern "C" LLVM_C_ABI void LLVMInitializeX86Target() {
   // Register the target.
   RegisterTargetMachine<X86TargetMachine> X(getTheX86_32Target());
@@ -256,6 +265,12 @@ X86TargetMachine::getSubtargetImpl(const Function &F) const {
     }
   }
 
+  // llvm-pe: minsize functions get their own subtarget only for their jump
+  // table threshold.
+  const bool MinSizeJT = MinSizeJumpTableEntries && F.hasMinSize();
+  if (MinSizeJT)
+    Key += 'j';
+
   // Add CPU to the Key.
   Key += CPU;
 
@@ -288,6 +303,8 @@ X86TargetMachine::getSubtargetImpl(const Function &F) const {
         TargetTriple, CPU, TuneCPU, FS, *this,
         MaybeAlign(F.getParent()->getOverrideStackAlignment()),
         PreferVectorWidthOverride, RequiredVectorWidth);
+    if (MinSizeJT)
+      I->setMinimumJumpTableEntries(MinSizeJumpTableEntries);
   }
   return I.get();
 }

@@ -109,6 +109,10 @@ class X86Subtarget final : public X86GenSubtargetInfo {
   /// Required vector width from function attribute.
   unsigned RequiredVectorWidth;
 
+  /// llvm-pe: the fewest cases of a jump table when not the generic number
+  /// (-x86-minsize-jump-table-entries, for minsize functions); 0 otherwise.
+  unsigned MinimumJumpTableEntries = 0;
+
   bool HasUserReservedRegisters;
 
   X86SelectionDAGInfo TSInfo;
@@ -239,6 +243,10 @@ public:
   }
 
   unsigned getPreferVectorWidth() const { return PreferVectorWidth; }
+  unsigned getMinimumJumpTableEntries() const {
+    return MinimumJumpTableEntries;
+  }
+  void setMinimumJumpTableEntries(unsigned N) { MinimumJumpTableEntries = N; }
   unsigned getRequiredVectorWidth() const { return RequiredVectorWidth; }
 
   // Helper functions to determine when we should allow widening to 512-bit
