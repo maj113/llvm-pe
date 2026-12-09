@@ -90,15 +90,27 @@ INITIALIZE_PASS_END(RegUsageInfoPropagationLegacy, "reg-usage-propagation",
 
 char RegUsageInfoPropagationLegacy::ID = 0;
 
+/// llvm-pe: a call of an alias runs its aliasee (a C runtime's memcpy that is
+/// an alias of memmove), unless the link may give the alias other code.
+static const Function *calledFunction(const GlobalValue *GV) {
+  if (const auto *GA = dyn_cast_or_null<GlobalAlias>(GV)) {
+    if (GA->isInterposable())
+      return nullptr;
+    return calledFunction(
+        dyn_cast<GlobalValue>(GA->getAliasee()->stripPointerCasts()));
+  }
+  return dyn_cast_or_null<Function>(GV);
+}
+
 // Assumes call instructions have a single reference to a function.
 static const Function *findCalledFunction(const Module &M,
                                           const MachineInstr &MI) {
   for (const MachineOperand &MO : MI.operands()) {
     if (MO.isGlobal())
-      return dyn_cast<const Function>(MO.getGlobal());
+      return calledFunction(MO.getGlobal());
 
     if (MO.isSymbol())
-      return M.getFunction(MO.getSymbolName());
+      return calledFunction(M.getNamedValue(MO.getSymbolName()));
   }
 
   return nullptr;
