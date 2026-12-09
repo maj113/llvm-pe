@@ -374,6 +374,18 @@ bool AArch64FrameLowering::hasSVECalleeSavesAboveFrameRecord(
   return isTargetWindows(MF) && AFI->getSVECalleeSavedStackSize();
 }
 
+// llvm-pe: under IPRA, a local norecurse function may save no callee-saved
+// registers but LR, FP and X19 (getIPRACSRegs); its callers then keep their
+// values elsewhere. False keeps IPRA to the register masks.
+static cl::opt<bool> IPRANoCSR(
+    "aarch64-ipra-nocsr", cl::init(true), cl::Hidden,
+    cl::desc("Under IPRA, let local functions skip callee-saved registers "
+             "(llvm-pe; false keeps IPRA to register masks)"));
+
+bool AArch64FrameLowering::isProfitableForNoCSROpt(const Function &F) const {
+  return IPRANoCSR;
+}
+
 /// Returns true if a homogeneous prolog or epilog code can be emitted
 /// for the size optimization. If possible, a frame helper call is injected.
 /// When Exit block is given, this check is for epilog.

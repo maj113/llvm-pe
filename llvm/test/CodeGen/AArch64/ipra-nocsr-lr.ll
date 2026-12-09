@@ -1,4 +1,11 @@
 ; RUN: llc -mtriple=aarch64-linux-android -enable-ipra < %s | FileCheck %s
+; RUN: llc -mtriple=aarch64-linux-android -enable-ipra -aarch64-ipra-nocsr=false < %s | FileCheck %s --check-prefix=MASKS
+
+; With -aarch64-ipra-nocsr=false, f saves the callee-saved registers that it
+; writes, and IPRA uses the register masks alone.
+; MASKS-LABEL: f:
+; MASKS:       stp x20, x19, [sp, #16]
+; MASKS:       ldp x20, x19, [sp, #16]
 
 ; llvm-pe: under IPRA, a local norecurse function that no call reaches as a
 ; tail call saves no callee-saved registers (its callers get its real register

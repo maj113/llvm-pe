@@ -202,6 +202,9 @@ public:
 protected:
   bool hasFPImpl(const MachineFunction &MF) const override;
 
+  /// llvm-pe: -aarch64-ipra-nocsr.
+  bool isProfitableForNoCSROpt(const Function &F) const override;
+
 private:
   /// Returns true if a homogeneous prolog or epilog code can be emitted
   /// for the size optimization. If so, HOM_Prolog/HOM_Epilog pseudo
