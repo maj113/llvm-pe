@@ -68,6 +68,14 @@ bool AArch64RegisterInfo::regNeedsCFI(MCRegister Reg,
 }
 
 const MCPhysReg *
+AArch64RegisterInfo::getIPRACSRegs(const MachineFunction *MF) const {
+  // X19 is the base pointer (getBaseRegister).
+  static const MCPhysReg IPRACSRegs[] = {AArch64::LR, AArch64::FP,
+                                         AArch64::X19, 0};
+  return IPRACSRegs;
+}
+
+const MCPhysReg *
 AArch64RegisterInfo::getCalleeSavedRegs(const MachineFunction *MF) const {
   assert(MF && "Invalid MachineFunction pointer.");
 
@@ -230,6 +238,13 @@ AArch64RegisterInfo::getSubClassWithSubReg(const TargetRegisterClass *RC,
 
   // Forward to TableGen's default version.
   return AArch64GenRegisterInfo::getSubClassWithSubReg(RC, Idx);
+}
+
+ArrayRef<MCPhysReg>
+AArch64RegisterInfo::getIntraCallClobberedRegs(const MachineFunction *MF) const {
+  static const MCPhysReg IntraCallClobberedRegs[] = {AArch64::X16,
+                                                     AArch64::X17};
+  return IntraCallClobberedRegs;
 }
 
 const uint32_t *

@@ -53,6 +53,14 @@ public:
                                        CallingConv::ID) const override;
   const uint32_t *getDarwinCallPreservedMask(const MachineFunction &MF,
                                              CallingConv::ID) const;
+  /// llvm-pe: PLT stubs and linker range thunks clobber X16 and X17.
+  ArrayRef<MCPhysReg>
+  getIntraCallClobberedRegs(const MachineFunction *MF) const override;
+  /// llvm-pe: what a function without callee-saved registers under IPRA
+  /// still saves when it changes them: LR (its return address), FP and the
+  /// base pointer X19 (a caller that uses them for its frame cannot give them
+  /// up across a call, whatever the call's register mask says).
+  const MCPhysReg *getIPRACSRegs(const MachineFunction *MF) const override;
 
   unsigned getCSRCost() const override {
     // The cost will be compared against BlockFrequency where entry has the

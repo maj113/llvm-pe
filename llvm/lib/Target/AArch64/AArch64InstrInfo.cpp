@@ -77,6 +77,12 @@ STATISTIC(NumZCZeroingInstrsGPR, "Number of zero-cycle GPR zeroing "
                                  "instructions expanded from canonical COPY");
 // NumZCZeroingInstrsFPR is counted at AArch64AsmPrinter
 
+// llvm-pe: see findRegisterToSaveLRTo.
+static cl::opt<bool> OutlinerIPRARegSave(
+    "aarch64-outliner-ipra-regsave", cl::init(true), cl::Hidden,
+    cl::desc("With IPRA, let the machine outliner save LR only in a register "
+             "that the function already writes (llvm-pe)"));
+
 AArch64InstrInfo::AArch64InstrInfo(const AArch64Subtarget &STI)
     : AArch64GenInstrInfo(STI, RI, AArch64::ADJCALLSTACKDOWN,
                           AArch64::ADJCALLSTACKUP, AArch64::CATCHRET),
@@ -10512,6 +10518,13 @@ AArch64InstrInfo::findRegisterToSaveLRTo(outliner::Candidate &C) const {
   const TargetRegisterInfo &TRI = *MF->getSubtarget().getRegisterInfo();
   const AArch64RegisterInfo *ARI =
       static_cast<const AArch64RegisterInfo *>(&TRI);
+  // llvm-pe: with IPRA, callers were allocated with this function's register
+  // usage mask, which the collector made before the outliner ran. Take only
+  // a register the function already writes: the mask has it as clobbered (or
+  // the function saves and restores it). In an outlined function, every
+  // register it writes comes from the code of the functions that call it.
+  const bool IPRA = MF->getTarget().Options.EnableIPRA && OutlinerIPRARegSave;
+  const MachineRegisterInfo &MRI = MF->getRegInfo();
   // Check if there is an available register across the sequence that we can
   // use.
   for (unsigned Reg : AArch64::GPR64RegClass) {
@@ -10519,6 +10532,7 @@ AArch64InstrInfo::findRegisterToSaveLRTo(outliner::Candidate &C) const {
         Reg != AArch64::LR &&  // LR is not reserved, but don't use it.
         Reg != AArch64::X16 && // X16 is not guaranteed to be preserved.
         Reg != AArch64::X17 && // Ditto for X17.
+        (!IPRA || MRI.isPhysRegModified(Reg)) &&
         C.isAvailableAcrossAndOutOfSeq(Reg, TRI) &&
         C.isAvailableInsideSeq(Reg, TRI))
       return Reg;
