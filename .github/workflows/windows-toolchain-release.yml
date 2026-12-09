@@ -31,14 +31,14 @@ concurrency:
 env:
   # The host compilers: releases of the fork, not the runner's LLVM. A new release normally moves both tags to its
   # predecessor and the SHA-256 pins to that release's assets. Windows skipped toolchain-2026.11.08, whose clang-cl
-  # ends in an access violation on a fatal error, which CMake's checks provoke; toolchain-2026.11.29 configures and
-  # builds this fork.
-  BOOTSTRAP_TAG: toolchain-2026.11.29
-  BOOTSTRAP_SHA256: e285fc877ffd0dfc1ac8ca8a354dfd18a026bd1b54f0f7afcb68448f7b294a78
+  # ends in an access violation on a fatal error, which CMake's checks provoke; toolchain-2026.11.29 and later
+  # configure and build this fork.
+  BOOTSTRAP_TAG: toolchain-2026.11.30.2
+  BOOTSTRAP_SHA256: 38a8aa53ddd6b6533ba99ff1ce0c0e0a64056e25f8c247143da692319117a1d3
   # BOOTSTRAP_LINUX_SHA256 is empty only for a tag without llvm-pe-x86_64-linux.tar.xz (one from before
   # toolchain-2026.11.08): the Linux job then builds with the runner's own clang.
-  BOOTSTRAP_LINUX_TAG: toolchain-2026.11.08
-  BOOTSTRAP_LINUX_SHA256: e1f1d42492e9c5657fbfbec42b1aec819a414232e2ff2653a349a76c7c1dc257
+  BOOTSTRAP_LINUX_TAG: toolchain-2026.11.30.2
+  BOOTSTRAP_LINUX_SHA256: f4bec7b0fff85f874a2852575e3588e131b778b63dd343d39a35904095586974
 
 jobs:
   windows:
