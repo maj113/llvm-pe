@@ -1,7 +1,17 @@
 ; RUN: llc < %s -mtriple=arm64-apple-ios7.0 -homogeneous-prolog-epilog | FileCheck %s
 ; RUN: llc < %s -mtriple=aarch64-unknown-linux-gnu -homogeneous-prolog-epilog | FileCheck %s --check-prefix=CHECK-LINUX
 
-; RUN: llc < %s -mtriple=arm64-apple-ios7.0 -homogeneous-prolog-epilog -stop-after=aarch64-lower-homogeneous-prolog-epilog | FileCheck %s --check-prefix=MIR
+; RUN: llc < %s -mtriple=arm64-apple-ios7.0 -homogeneous-prolog-epilog -stop-after=aarch64-lower-homogeneous-prolog-epilog | FileCheck %s --check-prefix=LOWER
+; RUN: llc < %s -mtriple=arm64-apple-ios7.0 -homogeneous-prolog-epilog -stop-after=aarch64-define-frame-helpers | FileCheck %s --check-prefix=MIR
+
+; The helpers stay declarations, which no function pass visits, until the
+; definition pass after the register usage collector and the outliner. The
+; epilog helper call writes X16.
+; LOWER: declare hidden void @OUTLINED_FUNCTION_PROLOG_x30x29x19x20x21x22() unnamed_addr #[[HELPER:[0-9]+]]
+; LOWER: attributes #[[HELPER]] = { minsize naked noinline nooutline }
+; LOWER: name: _Z3hooii
+; LOWER: BL @OUTLINED_FUNCTION_EPILOG_x30x29x19x20x21x22, implicit-def $lr, implicit $sp, implicit-def dead $x16
+; MIR: define linkonce_odr hidden void @OUTLINED_FUNCTION_PROLOG_x30x29x19x20x21x22() unnamed_addr
 
 ; CHECK-LABEL: __Z3hooii:
 ; CHECK:      stp     x29, x30, [sp, #-16]!
@@ -56,6 +66,7 @@ declare void @llvm.lifetime.end.p0(i64 immarg, ptr nocapture)
 ; CHECK-NEXT: stp     x20, x19, [sp, #16]
 ; CHECK-NEXT: ret
 
+; CHECK:      .private_extern _OUTLINED_FUNCTION_EPILOG_x30x29x19x20x21x22
 ; CHECK-LABEL: _OUTLINED_FUNCTION_EPILOG_x30x29x19x20x21x22:
 ; CHECK:      mov     x16, x30
 ; CHECK-NEXT: ldp     x29, x30, [sp, #32]
@@ -63,14 +74,15 @@ declare void @llvm.lifetime.end.p0(i64 immarg, ptr nocapture)
 ; CHECK-NEXT: ldp     x22, x21, [sp], #48
 ; CHECK-NEXT: ret     x16
 
+; CHECK-LINUX:      .hidden OUTLINED_FUNCTION_PROLOG_x19x20x21x22x30x29
 ; CHECK-LINUX-LABEL: OUTLINED_FUNCTION_PROLOG_x19x20x21x22x30x29:
 ; CHECK-LINUX:      stp     x22, x21, [sp, #16]
 ; CHECK-LINUX-NEXT: stp     x20, x19, [sp, #32]
 ; CHECK-LINUX-NEXT: ret
 
 ; CHECK-LINUX-LABEL: OUTLINED_FUNCTION_EPILOG_x19x20x21x22x30x29:
-; CHECK-LINUX:      ldp     x20, x19, [sp, #32]
-; CHECK-LINUX-NEXT: mov     x16, x30
+; CHECK-LINUX:      mov     x16, x30
+; CHECK-LINUX-NEXT: ldp     x20, x19, [sp, #32]
 ; CHECK-LINUX-NEXT: ldp     x22, x21, [sp, #16]
 ; CHECK-LINUX-NEXT: ldp     x29, x30, [sp], #48
 ; CHECK-LINUX-NEXT: ret     x16

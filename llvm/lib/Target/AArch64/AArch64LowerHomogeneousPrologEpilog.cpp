@@ -8,6 +8,14 @@
 //
 // This file contains a pass that lowers homogeneous prolog/epilog instructions.
 //
+// llvm-pe: the lowering is a function pass, so it does not split the
+// bottom-up function order that IPRA needs (a module pass in the middle of
+// code generation runs every function up to it before any register usage is
+// collected, and then calls get no IPRA register masks). The lowering creates
+// each helper as a declaration with its MachineFunction; a module pass after
+// the register usage collector and the machine outliner gives the helpers
+// their IR bodies, so only the passes after it run on them.
+//
 //===----------------------------------------------------------------------===//
 
 #include "AArch64.h"
@@ -67,11 +75,27 @@ private:
                    MachineBasicBlock::iterator &NextMBBI);
 };
 
-class AArch64LowerHomogeneousPrologEpilogLegacy : public ModulePass {
+class AArch64LowerHomogeneousPrologEpilogLegacy : public MachineFunctionPass {
 public:
   static char ID;
 
-  AArch64LowerHomogeneousPrologEpilogLegacy() : ModulePass(ID) {}
+  AArch64LowerHomogeneousPrologEpilogLegacy() : MachineFunctionPass(ID) {}
+  void getAnalysisUsage(AnalysisUsage &AU) const override {
+    AU.setPreservesCFG();
+    MachineFunctionPass::getAnalysisUsage(AU);
+  }
+  bool runOnMachineFunction(MachineFunction &MF) override;
+
+  StringRef getPassName() const override {
+    return AARCH64_LOWER_HOMOGENEOUS_PROLOG_EPILOG_NAME;
+  }
+};
+
+class AArch64DefineFrameHelpersLegacy : public ModulePass {
+public:
+  static char ID;
+
+  AArch64DefineFrameHelpersLegacy() : ModulePass(ID) {}
   void getAnalysisUsage(AnalysisUsage &AU) const override {
     AU.addRequired<MachineModuleInfoWrapperPass>();
     AU.addPreserved<MachineModuleInfoWrapperPass>();
@@ -81,11 +105,28 @@ public:
   bool runOnModule(Module &M) override;
 
   StringRef getPassName() const override {
-    return AARCH64_LOWER_HOMOGENEOUS_PROLOG_EPILOG_NAME;
+    return "AArch64 homogeneous prolog/epilog helper definitions";
   }
 };
 
 } // end anonymous namespace
+
+/// Give each frame helper that the lowering created its IR body. Until then a
+/// helper is a declaration, which the function pass managers skip.
+static bool defineFrameHelpers(Module &M, MachineModuleInfo &MMI) {
+  bool Changed = false;
+  for (Function &F : M) {
+    if (!F.isDeclaration() || !MMI.getMachineFunction(F))
+      continue;
+    BasicBlock *EntryBB = BasicBlock::Create(M.getContext(), "entry", &F);
+    IRBuilder<> Builder(EntryBB);
+    Builder.CreateRetVoid();
+    // Use ODR linkage to avoid duplication.
+    F.setLinkage(GlobalValue::LinkOnceODRLinkage);
+    Changed = true;
+  }
+  return Changed;
+}
 
 char AArch64LowerHomogeneousPrologEpilogLegacy::ID = 0;
 
@@ -93,13 +134,28 @@ INITIALIZE_PASS(AArch64LowerHomogeneousPrologEpilogLegacy,
                 "aarch64-lower-homogeneous-prolog-epilog",
                 AARCH64_LOWER_HOMOGENEOUS_PROLOG_EPILOG_NAME, false, false)
 
-bool AArch64LowerHomogeneousPrologEpilogLegacy::runOnModule(Module &M) {
-  if (skipModule(M))
+char AArch64DefineFrameHelpersLegacy::ID = 0;
+
+INITIALIZE_PASS(AArch64DefineFrameHelpersLegacy,
+                "aarch64-define-frame-helpers",
+                "AArch64 homogeneous prolog/epilog helper definitions", false,
+                false)
+
+bool AArch64LowerHomogeneousPrologEpilogLegacy::runOnMachineFunction(
+    MachineFunction &MF) {
+  if (skipFunction(MF.getFunction()))
     return false;
 
+  Module *M = MF.getFunction().getParent();
   MachineModuleInfo *MMI =
       &getAnalysis<MachineModuleInfoWrapperPass>().getMMI();
-  return AArch64LowerHomogeneousPrologEpilogImpl(&M, MMI).run();
+  return AArch64LowerHomogeneousPrologEpilogImpl(M, MMI).runOnMachineFunction(
+      MF);
+}
+
+bool AArch64DefineFrameHelpersLegacy::runOnModule(Module &M) {
+  return defineFrameHelpers(
+      M, getAnalysis<MachineModuleInfoWrapperPass>().getMMI());
 }
 
 PreservedAnalyses
@@ -107,6 +163,7 @@ AArch64LowerHomogeneousPrologEpilogPass::run(Module &M,
                                              ModuleAnalysisManager &MAM) {
   MachineModuleInfo *MMI = &MAM.getResult<MachineModuleAnalysis>(M).getMMI();
   bool Changed = AArch64LowerHomogeneousPrologEpilogImpl(&M, MMI).run();
+  Changed |= defineFrameHelpers(M, *MMI);
   if (!Changed)
     return PreservedAnalyses::all();
   PreservedAnalyses PA;
@@ -162,6 +219,7 @@ static std::string getFrameHelperName(SmallVectorImpl<unsigned> &Regs,
 
 /// Create a Function for the unique frame helper with the given name.
 /// Return a newly created MachineFunction with an empty MachineBasicBlock.
+/// The Function stays a declaration until defineFrameHelpers.
 static MachineFunction &createFrameHelperMachineFunction(Module *M,
                                                          MachineModuleInfo *MMI,
                                                          StringRef Name) {
@@ -172,14 +230,19 @@ static MachineFunction &createFrameHelperMachineFunction(Module *M,
                        Function::ExternalLinkage, Name, M);
   assert(F && "Function was null!");
 
-  // Use ODR linkage to avoid duplication.
-  F->setLinkage(GlobalValue::LinkOnceODRLinkage);
+  // llvm-pe: the helpers are local to the image. Default visibility exports
+  // them from a shared library and sends every call through the PLT, whose
+  // indirect branch needs a landing pad that the helpers do not have.
+  F->setVisibility(GlobalValue::HiddenVisibility);
+  F->setDSOLocal(true);
   F->setUnnamedAddr(GlobalValue::UnnamedAddr::Global);
 
   // Set minsize, so we don't insert padding between outlined functions.
   F->addFnAttr(Attribute::NoInline);
   F->addFnAttr(Attribute::MinSize);
   F->addFnAttr(Attribute::Naked);
+  // The machine outliner must not take code out of a helper.
+  F->addFnAttr(Attribute::NoOutline);
 
   MachineFunction &MF = MMI->getOrCreateMachineFunction(*F);
   // Remove unnecessary register liveness and set NoVRegs.
@@ -189,11 +252,6 @@ static MachineFunction &createFrameHelperMachineFunction(Module *M,
       .setNoVRegs()
       .setNoPHIs();
   MF.getRegInfo().freezeReservedRegs();
-
-  // Create entry block.
-  BasicBlock *EntryBB = BasicBlock::Create(C, "entry", F);
-  IRBuilder<> Builder(EntryBB);
-  Builder.CreateRetVoid();
 
   // Insert the new block into the function.
   MachineBasicBlock *MBB = MF.CreateMachineBasicBlock();
@@ -518,10 +576,14 @@ bool AArch64LowerHomogeneousPrologEpilogImpl::lowerEpilog(
     // The default epilog helper case.
     auto *EpilogHelper =
         getOrCreateFrameHelper(M, MMI, Regs, FrameHelperType::Epilog);
+    // llvm-pe: the helper keeps the return address in X16. The definition
+    // lets the register usage collector put X16 in the IPRA register mask.
     HelperCall = BuildMI(MBB, MBBI, DL, TII->get(AArch64::BL))
                      .addGlobalAddress(EpilogHelper)
                      .setMIFlag(MachineInstr::FrameDestroy)
-                     .copyImplicitOps(MI);
+                     .copyImplicitOps(MI)
+                     .addReg(AArch64::X16, RegState::Implicit | RegState::Define |
+                                               RegState::Dead);
   } else {
     // Fall back to no-helper.
     for (int I = 0; I < Size - 2; I += 2)
@@ -682,6 +744,10 @@ bool AArch64LowerHomogeneousPrologEpilogImpl::runOnMachineFunction(
   return Modified;
 }
 
-ModulePass *llvm::createAArch64LowerHomogeneousPrologEpilogPass() {
+FunctionPass *llvm::createAArch64LowerHomogeneousPrologEpilogPass() {
   return new AArch64LowerHomogeneousPrologEpilogLegacy();
+}
+
+ModulePass *llvm::createAArch64DefineFrameHelpersPass() {
+  return new AArch64DefineFrameHelpersLegacy();
 }

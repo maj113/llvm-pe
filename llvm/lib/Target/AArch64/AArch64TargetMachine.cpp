@@ -110,6 +110,7 @@ LLVMInitializeAArch64Target() {
   initializeAArch64StackTaggingPass(PR);
   initializeAArch64StackTaggingPreRALegacyPass(PR);
   initializeAArch64LowerHomogeneousPrologEpilogLegacyPass(PR);
+  initializeAArch64DefineFrameHelpersLegacyPass(PR);
   initializeAArch64DAGToDAGISelLegacyPass(PR);
   initializeAArch64CondBrTuningPass(PR);
   initializeAArch64Arm64ECCallLoweringPass(PR);
@@ -804,6 +805,11 @@ void AArch64PassConfig::addPreEmitPass2() {
   // SVE bundles move prefixes with destructive operations. BLR_RVMARKER pseudo
   // instructions are lowered to bundles as well.
   addPass(createUnpackMachineBundlesLegacy(nullptr));
+
+  // llvm-pe: define the homogeneous prolog/epilog helpers after the register
+  // usage collector and the machine outliner (see the lowering pass).
+  if (CLOpts.homogeneous_prolog_epilog)
+    addPass(createAArch64DefineFrameHelpersPass());
 }
 
 bool AArch64PassConfig::addRegAssignAndRewriteOptimized() {
