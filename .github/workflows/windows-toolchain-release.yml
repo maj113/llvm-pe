@@ -33,8 +33,10 @@ env:
   # predecessor and the SHA-256 pins to that release's assets. Windows skipped toolchain-2026.11.08, whose clang-cl
   # ends in an access violation on a fatal error, which CMake's checks provoke; toolchain-2026.11.29 and later
   # configure and build this fork.
-  BOOTSTRAP_TAG: toolchain-2026.11.30.2
-  BOOTSTRAP_SHA256: 38a8aa53ddd6b6533ba99ff1ce0c0e0a64056e25f8c247143da692319117a1d3
+  # The Windows profile (llvm/utils/llvm-pe/pgo) comes from an instrumented build by toolchain-2026.12.09.1. Another
+  # host compiler changes the control flow PGO sees: under toolchain-2026.11.30.2, 303 functions lost their profile.
+  BOOTSTRAP_TAG: toolchain-2026.12.09.1
+  BOOTSTRAP_SHA256: 69d54f2446497bcf16acba7a613f944ff610c0e6406ae91ce406dc07ef255aa0
   # BOOTSTRAP_LINUX_SHA256 is empty only for a tag without llvm-pe-x86_64-linux.tar.xz (one from before
   # toolchain-2026.11.08): the Linux job then builds with the runner's own clang.
   BOOTSTRAP_LINUX_TAG: toolchain-2026.11.30.2
