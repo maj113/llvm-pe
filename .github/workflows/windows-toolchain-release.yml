@@ -33,10 +33,8 @@ env:
   # predecessor and the SHA-256 pins to that release's assets. Windows skipped toolchain-2026.11.08, whose clang-cl
   # ends in an access violation on a fatal error, which CMake's checks provoke; toolchain-2026.11.29 and later
   # configure and build this fork.
-  # The Windows profile (llvm/utils/llvm-pe/pgo) comes from an instrumented build by toolchain-2026.12.09.1. Another
-  # host compiler changes the control flow PGO sees: under toolchain-2026.11.30.2, 303 functions lost their profile.
-  BOOTSTRAP_TAG: toolchain-2026.12.09.1
-  BOOTSTRAP_SHA256: 69d54f2446497bcf16acba7a613f944ff610c0e6406ae91ce406dc07ef255aa0
+  BOOTSTRAP_TAG: toolchain-2026.11.30.2
+  BOOTSTRAP_SHA256: 38a8aa53ddd6b6533ba99ff1ce0c0e0a64056e25f8c247143da692319117a1d3
   # BOOTSTRAP_LINUX_SHA256 is empty only for a tag without llvm-pe-x86_64-linux.tar.xz (one from before
   # toolchain-2026.11.08): the Linux job then builds with the runner's own clang.
   BOOTSTRAP_LINUX_TAG: toolchain-2026.11.30.2
@@ -46,9 +44,13 @@ jobs:
   windows:
     name: Windows x86-64
     if: github.repository == 'maj113/llvm-pe'
-    runs-on: windows-2022
+    # Visual Studio 2026's MSVC 14.52 and the 10.0.26100.0 SDK (both pinned below): the PGO profile's control flow
+    # hashes include the inline code of their headers, so the training (llvm/utils/llvm-pe/pgo/README.md) uses the same.
+    runs-on: windows-2025
     timeout-minutes: 360
     env:
+      MSVC_TOOLSET: '14.52'
+      WINDOWS_SDK: 10.0.26100.0
       ASSET: llvm-pe-x86_64-windows.zip
       # The release's own code generation, as MaiCord builds its own (cmake/build_contract.cmake): IPRA on register
       # masks, 1-byte function alignment and the internal call contract in every ThinLTO backend, which also needs the
@@ -89,7 +91,7 @@ jobs:
           $vs = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
           if (!$vs) { throw 'No Visual Studio installation with the x64 C++ tools.' }
           $vcvars = Join-Path $vs 'VC\Auxiliary\Build\vcvars64.bat'
-          $lines = & cmd.exe /d /c "`"$vcvars`" >nul && set"
+          $lines = & cmd.exe /d /c "`"$vcvars`" $env:WINDOWS_SDK -vcvars_ver=$env:MSVC_TOOLSET >nul && set"
           if ($LASTEXITCODE -ne 0) { throw "vcvars64.bat failed with exit code $LASTEXITCODE." }
           foreach ($line in $lines) {
             $name, $value = $line -split '=', 2
@@ -257,11 +259,16 @@ jobs:
           cmake -G Ninja -S llvm -B build @options
           if ($LASTEXITCODE -ne 0) { throw "cmake failed with exit code $LASTEXITCODE." }
 
+      # The build counts the functions whose profile no longer matches their code: a source or compiler change since
+      # the training (MSVC's headers included) drops their PGO quietly. Above 20, the run says so.
       - name: Build
         shell: pwsh
         run: |
-          ninja -C build clang lld llvm-ar
+          ninja -C build clang lld llvm-ar 2>&1 | Tee-Object -FilePath build.log
           if ($LASTEXITCODE -ne 0) { throw "ninja failed with exit code $LASTEXITCODE." }
+          $stale = @(Select-String -LiteralPath build.log -SimpleMatch 'control flow change detected (hash mismatch)').Count
+          Write-Host "Functions without their profile (hash mismatch): $stale"
+          if ($stale -gt 20) { Write-Host "::warning::$stale functions lost their PGO profile; train it again (llvm/utils/llvm-pe/pgo/README.md)." }
 
       - name: Package
         shell: pwsh
@@ -559,9 +566,16 @@ jobs:
           CFLAGS="-fno-stack-protector $LLVM_OPTIONS" CXXFLAGS="-fno-stack-protector $LLVM_OPTIONS" \
             cmake -G Ninja -S llvm -B build "${options[@]}"
 
-      # Builds the distribution components and nothing else, and installs them into $RUNNER_TEMP/llvm-pe.
+      # Builds the distribution components and nothing else, and installs them into $RUNNER_TEMP/llvm-pe. Counts the
+      # functions whose profile no longer matches their code, as on Windows.
       - name: Build
-        run: ninja -C build install-distribution
+        run: |
+          ninja -C build install-distribution 2>&1 | tee build.log
+          stale=$(grep -cF 'control flow change detected (hash mismatch)' build.log || true)
+          echo "Functions without their profile (hash mismatch): $stale"
+          if [ "$stale" -gt 20 ]; then
+            echo "::warning::$stale functions lost their PGO profile; train it again (llvm/utils/llvm-pe/pgo/README.md)."
+          fi
 
       - name: Package
         run: |

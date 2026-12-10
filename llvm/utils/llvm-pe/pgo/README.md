@@ -11,19 +11,21 @@ xz-compressed (64 MB and 48 MB as profiles); the workflow decompresses them.
 
 Both come from the source of toolchain-2026.12.09.1 (8473b9617) and MaiCord's build tool at 011cbf1b8. They are not
 sparse: a function the training never ran has a count of zero, so the compiler optimizes it for size as cold code.
-The toolchain is then smaller than one built without PGO, and the paths MaiCord's builds run keep the speed. The
-instrumented Windows build was compiled by toolchain-2026.12.09.1, the Linux one by toolchain-2026.11.30.2: each
-job's bootstrap must be the compiler of its profile's instrumented build. The host compiler shapes the control flow
-that PGO sees, and under another host 303 Windows functions lost their profile.
+The toolchain is then smaller than one built without PGO, and the paths MaiCord's builds run keep the speed.
 
-A function whose code changed since the training has a profile that no longer matches: clang drops it with a
-`function control flow change detected (hash mismatch)` warning and compiles that function without PGO. Train again
-when the release's link time drifts back toward the build without profiles, or when a job's bootstrap moves. To
-train:
+The training must compile LLVM with the release job's C++ library headers, since their inline code is part of the
+control flow that PGO hashes: on Windows, MSVC 14.52 (`vcvars64.bat -vcvars_ver=14.52`, as the job on windows-2025
+pins it); on Linux, a libstdc++ as the ubuntu runner's (the Linux profile here: Ubuntu under WSL, 1 function lost on
+the runner). A different toolset drops the profile of hundreds of functions (303 with MSVC 14.44). The release's
+Build step counts the functions that lost their profile and warns above 20.
+
+A function whose code changed since the training also loses its profile: clang reports `function control flow
+change detected (hash mismatch)` and compiles it without PGO. A month of upstream changes (6,192 commits) left about
+half of the gain. Train again with each rebase onto upstream, or when the count grows. To train:
 
 1. Build the release configuration with the job's bootstrap, `LLVM_BUILD_INSTRUMENTED=IR`, `LLVM_PROFILE_DATA_DIR`
-   and without LTO. The bootstrap needs compiler-rt's profile runtime in its resource directory
-   (`clang_rt.profile.lib`, `libclang_rt.profile.a`) for the link.
+   and without LTO, in the toolset environment above. The bootstrap needs compiler-rt's profile runtime in its
+   resource directory (`clang_rt.profile.lib`, `libclang_rt.profile.a`) for the link.
 2. Build MaiCord with that toolchain in a directory named `toolchain-<pinned tag>/bin` (the build tool gives the
    fork's options only to a toolchain under that name), clean, for each system above.
 3. `llvm-profdata merge -o <file> <dir>/*.profraw`, then `xz -9e <file>`.
