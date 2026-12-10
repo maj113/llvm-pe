@@ -2110,6 +2110,11 @@ void LinkerDriver::linkerMain(ArrayRef<const char *> argsArr) {
         if (s.getAsInteger(10, config->ltoPartitions) ||
             config->ltoPartitions == 0)
           Err(ctx) << "/opt:lldltopartitions: invalid partition count: " << s;
+      } else if (s.consume_front("lldltocgthreads=")) {
+        // llvm-pe: parallel machine code generation with the serial output.
+        if (s.getAsInteger(10, config->ltoCGThreads) ||
+            config->ltoCGThreads == 0)
+          Err(ctx) << "/opt:lldltocgthreads: invalid thread count: " << s;
       } else if (s != "lbr" && s != "nolbr")
         Err(ctx) << "/opt: unknown option: " << s;
     }

@@ -39,6 +39,7 @@
 #include "llvm/MC/MCSymbol.h"
 #include "llvm/Pass.h"
 #include "llvm/Support/Compiler.h"
+#include "llvm/Support/RWMutex.h"
 #include <memory>
 #include <utility>
 #include <vector>
@@ -115,6 +116,12 @@ class MachineModuleInfo {
   // Add to this set once a function has been fully processed.
   DenseSet<const Function *> FinalizedMFs;
 
+  /// llvm-pe: MachineFunctions are looked up and created from several threads
+  /// (parallel machine code generation).
+  bool Concurrent = false;
+  unsigned ConcurrentEpoch = 0;
+  mutable sys::SmartRWMutex<true> ConcurrentLock;
+
   MachineModuleInfo &operator=(MachineModuleInfo &&MMII) = delete;
 
 public:
@@ -140,6 +147,12 @@ public:
   }
 
   const Module *getModule() const { return TheModule; }
+
+  /// llvm-pe: lets several threads look up and create MachineFunctions.
+  void setConcurrent(bool C) {
+    Concurrent = C;
+    ConcurrentEpoch += C;
+  }
 
   /// Returns the MachineFunction constructed for the IR function \p F.
   /// Creates a new MachineFunction if none exists yet.
@@ -192,6 +205,9 @@ public:
 
 class LLVM_ABI MachineModuleInfoWrapperPass : public ImmutablePass {
   MachineModuleInfo MMI;
+  /// llvm-pe: the MachineModuleInfo of another pass manager, which this pass
+  /// stands for (a worker of parallel machine code generation).
+  MachineModuleInfo *Shared = nullptr;
 
 public:
   static char ID; // Pass identification, replacement for typeid
@@ -200,12 +216,15 @@ public:
   explicit MachineModuleInfoWrapperPass(const TargetMachine *TM,
                                         MCContext *ExtContext);
 
+  /// llvm-pe: stands for \p Shared, which another pass manager owns.
+  explicit MachineModuleInfoWrapperPass(MachineModuleInfo &Shared);
+
   // Initialization and Finalization
   bool doInitialization(Module &) override;
   bool doFinalization(Module &) override;
 
-  MachineModuleInfo &getMMI() { return MMI; }
-  const MachineModuleInfo &getMMI() const { return MMI; }
+  MachineModuleInfo &getMMI() { return Shared ? *Shared : MMI; }
+  const MachineModuleInfo &getMMI() const { return Shared ? *Shared : MMI; }
 };
 
 /// An analysis that produces \c MachineModuleInfo for a module.

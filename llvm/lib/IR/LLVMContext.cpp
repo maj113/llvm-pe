@@ -117,6 +117,48 @@ unsigned LLVMContext::generateMachineFunctionNum(Function &F) {
   return pImpl->MachineFunctionNums[M]++;
 }
 
+std::atomic<unsigned> llvm::ConcurrentContextCount{0};
+
+void LLVMContext::setConcurrent(bool Concurrent) {
+  if (Concurrent == pImpl->Concurrency.Concurrent)
+    return;
+  if (Concurrent) {
+    pImpl->Concurrency.UnguardedReaderWrites = 0;
+    ++pImpl->Concurrency.Epoch;
+    // Names that code generation adds (helper functions) must not grow the
+    // table under readers, which do not lock.
+    pImpl->ValueNames.reserve(pImpl->ValueNames.size() + 4096);
+    ++ConcurrentContextCount;
+  } else {
+    --ConcurrentContextCount;
+  }
+  pImpl->Concurrency.Concurrent = Concurrent;
+  if (!Concurrent)
+    pImpl->ThreadConstantCaches.clear();
+}
+
+bool LLVMContext::isConcurrent() const { return pImpl->Concurrency.Concurrent; }
+
+uint64_t LLVMContext::getConcurrentUnguardedWrites() const {
+  return pImpl->Concurrency.UnguardedReaderWrites;
+}
+
+LLVMContext::ConcurrentScope::ConcurrentScope(LLVMContext &C) {
+  if (C.pImpl->Concurrency.Concurrent) {
+    C.pImpl->Concurrency.Lock.lock();
+    Locked = &C;
+  }
+}
+
+LLVMContext::ConcurrentScope::~ConcurrentScope() {
+  if (Locked)
+    Locked->pImpl->Concurrency.Lock.unlock();
+}
+
+ConcurrentContextState &llvm::getConcurrentContextState(LLVMContext &C) {
+  return C.pImpl->Concurrency;
+}
+
 //===----------------------------------------------------------------------===//
 // Recoverable Backend Errors
 //===----------------------------------------------------------------------===//
@@ -288,6 +330,7 @@ void LLVMContext::diagnose(const DiagnosticInfo &DI) {
 
 /// Return a unique non-zero ID for the specified metadata kind.
 unsigned LLVMContext::getMDKindID(StringRef Name) const {
+  ConcurrentContextGuard Guard(pImpl->Concurrency);
   // If this is new, assign it its ID.
   return pImpl->CustomMDKindNames.insert(
                                      std::make_pair(

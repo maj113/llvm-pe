@@ -29,6 +29,7 @@
 #include "llvm/CodeGen/MachineInstrBuilder.h"
 #include "llvm/CodeGen/MachineModuleInfo.h"
 #include "llvm/CodeGen/MachineOperand.h"
+#include "llvm/CodeGen/ParallelMachineCodeGen.h"
 #include "llvm/CodeGen/TargetSubtargetInfo.h"
 #include "llvm/IR/DebugLoc.h"
 #include "llvm/IR/IRBuilder.h"
@@ -378,9 +379,15 @@ static Function *getOrCreateFrameHelper(Module *M, MachineModuleInfo *MMI,
                                         unsigned FpOffset = 0) {
   assert(Regs.size() >= 2);
   auto Name = getFrameHelperName(Regs, Type, FpOffset);
+  // llvm-pe: with parallel machine code generation, the lookup and the
+  // creation are one step, and the helpers take their serial place in the
+  // module afterwards.
+  LLVMContext::ConcurrentScope Scope(M->getContext());
   auto *F = M->getFunction(Name);
-  if (F)
+  if (F) {
+    pcg::noteCreatedOnUse(*F);
     return F;
+  }
 
   auto &MF = createFrameHelperMachineFunction(M, MMI, Name);
   MachineBasicBlock &MBB = *MF.begin();
@@ -444,7 +451,9 @@ static Function *getOrCreateFrameHelper(Module *M, MachineModuleInfo *MMI,
     break;
   }
 
-  return M->getFunction(Name);
+  F = M->getFunction(Name);
+  pcg::noteCreatedOnUse(*F);
+  return F;
 }
 
 /// This function checks if a frame helper should be used for

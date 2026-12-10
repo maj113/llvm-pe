@@ -27,6 +27,7 @@
 #include "llvm/CodeGen/MachineBlockHashInfo.h"
 #include "llvm/CodeGen/MachineFunctionPass.h"
 #include "llvm/CodeGen/MachinePassRegistry.h"
+#include "llvm/CodeGen/ParallelMachineCodeGen.h"
 #include "llvm/CodeGen/Passes.h"
 #include "llvm/CodeGen/RegAllocRegistry.h"
 #include "llvm/IR/IRPrintingPasses.h"
@@ -578,6 +579,14 @@ bool TargetPassConfig::isPassSubstitutedOrOverridden(AnalysisID ID) const {
 void TargetPassConfig::addPass(Pass *P) {
   assert(!Initialized && "PassConfig is immutable");
 
+  // llvm-pe: parallel machine code generation splits the pipeline. Immutable
+  // passes stay in both parts: they are the analyses that the passes of the
+  // other part may ask for (the alias analyses addIRPasses adds).
+  if (leavesOutPasses() && !P->getAsImmutablePass()) {
+    delete P;
+    return;
+  }
+
   // Cache the Pass ID here in case the pass manager finds this pass is
   // redundant with ones already scheduled / available, and deletes it.
   // Fundamentally, once we add the pass to the manager, we no longer own it
@@ -648,25 +657,28 @@ void TargetPassConfig::printAndVerify(const std::string &Banner) {
 }
 
 void TargetPassConfig::addPrintPass(const std::string &Banner) {
-  if (Opts.print_after_isel)
+  if (Opts.print_after_isel && !leavesOutPasses())
     PM->add(createMachineFunctionPrinterPass(dbgs(), Banner));
 }
 
 void TargetPassConfig::addVerifyPass(const std::string &Banner) {
-  if (VerifyMode == MachineVerifierMode::Each)
+  if (VerifyMode == MachineVerifierMode::Each && !leavesOutPasses())
     PM->add(createMachineVerifierPass(Banner));
 }
 
 void TargetPassConfig::addDebugifyPass() {
-  PM->add(createDebugifyMachineModulePass());
+  if (!leavesOutPasses())
+    PM->add(createDebugifyMachineModulePass());
 }
 
 void TargetPassConfig::addStripDebugPass() {
-  PM->add(createStripDebugMachineModuleLegacyPass(/*OnlyDebugified=*/true));
+  if (!leavesOutPasses())
+    PM->add(createStripDebugMachineModuleLegacyPass(/*OnlyDebugified=*/true));
 }
 
 void TargetPassConfig::addCheckDebugPass() {
-  PM->add(createCheckDebugMachineModuleLegacyPass());
+  if (!leavesOutPasses())
+    PM->add(createCheckDebugMachineModuleLegacyPass());
 }
 
 void TargetPassConfig::addMachinePrePasses(bool AllowDebugify) {
@@ -821,6 +833,45 @@ void TargetPassConfig::addCodeGenPrepare() {
     addPass(createCodeGenPrepareLegacyPass());
 }
 
+void TargetPassConfig::setParallelMachineCodeGen(
+    std::shared_ptr<pcg::Pipeline> P) {
+  Role = PCGRole::Main;
+  PCG = std::move(P);
+}
+
+bool TargetPassConfig::addsMachineOutliner() const {
+  return TM->Options.EnableMachineOutliner &&
+         getOptLevel() != CodeGenOptLevel::None &&
+         EnableMachineOutliner != RunOutliner::NeverOutline &&
+         (EnableMachineOutliner != RunOutliner::TargetDefault ||
+          TM->supportsDefaultOutlining());
+}
+
+/// llvm-pe: the parallel range runs from here (in call graph order with
+/// IPRA) to the last pass before the machine outliner. Without the outliner
+/// the serial pipeline would print the functions in that same order, which
+/// the main pipeline's module-order printer would not keep: serial then.
+void TargetPassConfig::beginPCGRange() {
+  if (Role == PCGRole::Main) {
+    if (!addsMachineOutliner()) {
+      Role = PCGRole::Serial;
+      PCG.reset();
+      return;
+    }
+    addPass(pcg::createRecordOrderPass(PCG));
+  }
+  if (Role != PCGRole::Serial)
+    InPCGRange = true;
+}
+
+void TargetPassConfig::endPCGRange() {
+  if (!InPCGRange)
+    return;
+  InPCGRange = false;
+  if (Role == PCGRole::Main)
+    addPass(pcg::createRunPass(PCG));
+}
+
 /// Add common passes that perform LLVM IR to IR transforms in preparation for
 /// instruction selection.
 void TargetPassConfig::addISelPrepare() {
@@ -829,6 +880,8 @@ void TargetPassConfig::addISelPrepare() {
   // Force codegen to run according to the callgraph.
   if (requiresCodeGenSCCOrder())
     addPass(new DummyCGSCCPass);
+
+  beginPCGRange();
 
   addPass(createInlineAsmPreparePass());
 
@@ -1099,13 +1152,10 @@ void TargetPassConfig::addMachinePasses() {
   addPass(&LiveDebugValuesID);
   addPass(&MachineSanitizerBinaryMetadataID);
 
-  if (TM->Options.EnableMachineOutliner &&
-      getOptLevel() != CodeGenOptLevel::None &&
-      EnableMachineOutliner != RunOutliner::NeverOutline) {
-    if (EnableMachineOutliner != RunOutliner::TargetDefault ||
-        TM->supportsDefaultOutlining())
-      addPass(createMachineOutlinerPass(EnableMachineOutliner));
-  }
+  endPCGRange();
+
+  if (addsMachineOutliner())
+    addPass(createMachineOutlinerPass(EnableMachineOutliner));
 
   if (Opts.enable_gc_empty_basic_blocks)
     addPass(llvm::createGCEmptyBasicBlocksLegacyPass());
@@ -1169,7 +1219,8 @@ void TargetPassConfig::addMachinePasses() {
   if (!Opts.disable_cfi_fixup && TM->Options.EnableCFIFixup)
     addPass(createCFIFixupLegacy());
 
-  PM->add(createStackFrameLayoutAnalysisPass());
+  if (!leavesOutPasses())
+    PM->add(createStackFrameLayoutAnalysisPass());
 
   // Add passes that directly emit MI after all other MI passes.
   addPreEmitPass2();

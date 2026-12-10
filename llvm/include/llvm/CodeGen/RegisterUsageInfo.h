@@ -24,6 +24,8 @@
 #include "llvm/Pass.h"
 #include "llvm/PassRegistry.h"
 #include <cstdint>
+#include <memory>
+#include <mutex>
 #include <vector>
 
 namespace llvm {
@@ -33,6 +35,15 @@ class TargetMachine;
 
 class PhysicalRegisterUsageInfo {
 public:
+  PhysicalRegisterUsageInfo() = default;
+  PhysicalRegisterUsageInfo(PhysicalRegisterUsageInfo &&Other)
+      : RegMasks(std::move(Other.RegMasks)), TM(Other.TM) {}
+  PhysicalRegisterUsageInfo &operator=(PhysicalRegisterUsageInfo &&Other) {
+    RegMasks = std::move(Other.RegMasks);
+    TM = Other.TM;
+    return *this;
+  }
+
   /// Set TargetMachine which is used to print analysis.
   LLVM_ABI void setTargetMachine(const TargetMachine &TM);
 
@@ -58,26 +69,40 @@ private:
   /// In RegMask 0 means register used (clobbered) by function.
   /// and 1 means content of register will be preserved around function call.
   DenseMap<const Function *, std::vector<uint32_t>> RegMasks;
+  /// llvm-pe: guards RegMasks during parallel machine code generation.
+  std::mutex Lock;
 
   const TargetMachine *TM = nullptr;
 };
 
 class PhysicalRegisterUsageInfoWrapperLegacy : public ImmutablePass {
   std::unique_ptr<PhysicalRegisterUsageInfo> PRUI;
+  /// llvm-pe: the register masks of another pass manager, which this pass
+  /// stands for (a worker of parallel machine code generation).
+  PhysicalRegisterUsageInfo *Shared = nullptr;
 
 public:
   LLVM_ABI static char ID;
   PhysicalRegisterUsageInfoWrapperLegacy() : ImmutablePass(ID) {}
+  explicit PhysicalRegisterUsageInfoWrapperLegacy(
+      PhysicalRegisterUsageInfo &Shared)
+      : ImmutablePass(ID), Shared(&Shared) {}
 
-  PhysicalRegisterUsageInfo &getPRUI() { return *PRUI; }
-  const PhysicalRegisterUsageInfo &getPRUI() const { return *PRUI; }
+  PhysicalRegisterUsageInfo &getPRUI() { return Shared ? *Shared : *PRUI; }
+  const PhysicalRegisterUsageInfo &getPRUI() const {
+    return Shared ? *Shared : *PRUI;
+  }
 
   bool doInitialization(Module &M) override {
+    if (Shared)
+      return false;
     PRUI.reset(new PhysicalRegisterUsageInfo());
     return PRUI->doInitialization(M);
   }
 
-  bool doFinalization(Module &M) override { return PRUI->doFinalization(M); }
+  bool doFinalization(Module &M) override {
+    return Shared ? false : PRUI->doFinalization(M);
+  }
 
   void print(raw_ostream &OS, const Module *M = nullptr) const override {
     PRUI->print(OS, M);

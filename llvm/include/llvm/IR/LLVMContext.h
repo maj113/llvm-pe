@@ -177,6 +177,27 @@ public:
   /// that associated with the given Function.
   LLVM_ABI unsigned generateMachineFunctionNum(Function &);
 
+  /// llvm-pe: while set, several threads run machine code generation on a
+  /// module of this context (llvm/CodeGen/ParallelMachineCodeGen.h): its
+  /// uniquing tables, value handles, names and metadata take a lock.
+  LLVM_ABI void setConcurrent(bool Concurrent);
+  LLVM_ABI bool isConcurrent() const;
+  /// llvm-pe: changes of names and instruction metadata in the last concurrent
+  /// phase, whose readers do not lock (expected: none).
+  LLVM_ABI uint64_t getConcurrentUnguardedWrites() const;
+
+  /// llvm-pe: holds the context's lock while concurrent, to make a lookup and
+  /// the creation that follows it one step.
+  class ConcurrentScope {
+    LLVMContext *Locked = nullptr;
+
+  public:
+    LLVM_ABI explicit ConcurrentScope(LLVMContext &C);
+    ConcurrentScope(const ConcurrentScope &) = delete;
+    ConcurrentScope &operator=(const ConcurrentScope &) = delete;
+    LLVM_ABI ~ConcurrentScope();
+  };
+
   /// Defines the type of a yield callback.
   /// \see LLVMContext::setYieldCallback.
   using YieldCallbackTy = void (*)(LLVMContext *Context, void *OpaqueHandle);
