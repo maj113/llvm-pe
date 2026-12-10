@@ -218,7 +218,6 @@ jobs:
             '-DLLVM_ENABLE_LTO=Thin',
             # Two concurrent LTO links of clang and lld need more memory than a runner has.
             '-DLLVM_PARALLEL_LINK_JOBS=2',
-            '-DLLVM_ENABLE_RPMALLOC=ON',
             '-DLLVM_ENABLE_PROJECTS=clang;lld',
             '-DLLVM_TARGETS_TO_BUILD=X86;AArch64',
             '-DLLVM_ENABLE_ASSERTIONS=OFF',
