@@ -5,7 +5,7 @@
 # LINK_OPTIONS, without unwind tables). A bootstrap that does not know those
 # options first builds a stage 1 of this fork without them. Both target x86-64
 # and AArch64 (MaiCord's Android build: arm64 objects and ELF shared objects).
-#   windows  clang-cl, lld-link, ld.lld and llvm-lib with clang's core, x86, Arm
+#   windows  clang-cl, lld-link (also ld.lld) and llvm-lib with clang's core, x86, Arm
 #            and Windows resource headers: rpmalloc, /GS-, static MSVC runtime,
 #            Haswell, -O3.
 #   linux    clang (and clang++), ld.lld, llvm-ar (and llvm-ranlib) with clang's
@@ -260,12 +260,13 @@ jobs:
           $build = Join-Path $env:GITHUB_WORKSPACE 'build'
           $stage = Join-Path $env:RUNNER_TEMP 'llvm-pe'
           $bin = New-Item -ItemType Directory -Force -Path (Join-Path $stage 'bin')
-          # Only what MaiCord runs. clang-cl, lld-link, ld.lld and llvm-lib pick their mode from
-          # the executable name, so each is a renamed copy of the multi-call binary.
+          # Only what MaiCord runs. clang-cl, lld-link and llvm-lib pick their mode from the
+          # executable name, so each is a renamed copy of the multi-call binary. lld-link.exe is
+          # also ld.lld under that name: MaiCord's tools\build.cmd makes the hard link, so the
+          # archive carries lld once (a second copy took 28 MB of the download).
           $tools = [ordered]@{
             'clang-cl.exe' = 'clang.exe'
             'lld-link.exe' = 'lld.exe'
-            'ld.lld.exe' = 'lld.exe'
             'llvm-lib.exe' = 'llvm-ar.exe'
           }
           foreach ($tool in $tools.GetEnumerator()) {
@@ -313,9 +314,9 @@ jobs:
           & (Join-Path $bin 'clang-cl.exe') --driver-mode=gcc --target=aarch64-linux-android33 -ffreestanding -O2 -fPIC `
             -c "$smoke\neon.c" -o "$smoke\neon.o"
           if ($LASTEXITCODE -ne 0) { throw 'The packaged clang cannot compile NEON code for Android arm64.' }
-          & (Join-Path $bin 'ld.lld.exe') -shared -nostdlib --no-undefined -z max-page-size=16384 -soname libneon.so `
-            -o "$smoke\libneon.so" "$smoke\neon.o"
-          if ($LASTEXITCODE -ne 0) { throw 'The packaged ld.lld failed.' }
+          & (Join-Path $bin 'lld-link.exe') -flavor gnu -shared -nostdlib --no-undefined -z max-page-size=16384 `
+            -soname libneon.so -o "$smoke\libneon.so" "$smoke\neon.o"
+          if ($LASTEXITCODE -ne 0) { throw 'The packaged lld-link as ld.lld failed.' }
           # e_type ET_DYN (3) and e_machine EM_AARCH64 (183), little-endian.
           $elf = [IO.File]::ReadAllBytes("$smoke\libneon.so")
           if ($elf[16] -ne 3 -or $elf[17] -ne 0 -or $elf[18] -ne 183 -or $elf[19] -ne 0) {
