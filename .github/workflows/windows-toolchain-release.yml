@@ -9,7 +9,8 @@
 #            and Windows resource headers: rpmalloc, /GS-, static MSVC runtime,
 #            Haswell, -O3.
 #   linux    clang (and clang++), ld.lld, llvm-ar (and llvm-ranlib) with clang's
-#            core, x86, Arm and utility resource headers: -fno-stack-protector.
+#            core, x86, Arm and utility resource headers: rpmalloc,
+#            -fno-stack-protector.
 # A toolchain-* tag push publishes both archives and their SHA-256 files as one
 # GitHub release (the publish job, the only one that can write); a manual run
 # only uploads them as workflow artifacts.
@@ -505,6 +506,23 @@ jobs:
           # clang++ and ld.lld come with clang and lld; llvm-ar and llvm-ranlib archive the release's bitcode.
           ninja -C build-stage1 clang lld llvm-ar llvm-ranlib
 
+      # LLVM's own rpmalloc (llvm/lib/Support/rpmalloc, as the Windows toolchain) in place of glibc's malloc: its
+      # malloc and pthread_create overrides, compiled into one object that every executable links.
+      - name: Build rpmalloc
+        env:
+          STAGE1: ${{ steps.probe.outputs.stage1 }}
+        run: |
+          if [ "$STAGE1" = true ]; then
+            bin="$GITHUB_WORKSPACE/build-stage1/bin"
+          elif [ -n "$BOOTSTRAP_LINUX_SHA256" ]; then
+            bin="$RUNNER_TEMP/bootstrap/bin"
+          else
+            bin=/usr/bin
+          fi
+          "$bin/clang" -O3 -fno-stack-protector -DNDEBUG -DENABLE_OVERRIDE=1 -DENABLE_PRELOAD=1 \
+            -c llvm/lib/Support/rpmalloc/rpmalloc.c -o "$RUNNER_TEMP/rpmalloc.o"
+          echo "ALLOCATOR_OBJECT=$RUNNER_TEMP/rpmalloc.o" >> "$GITHUB_ENV"
+
       - name: Configure
         env:
           STAGE1: ${{ steps.probe.outputs.stage1 }}
@@ -529,9 +547,9 @@ jobs:
             -DLLVM_ENABLE_LTO=Thin
             # Two concurrent LTO links of clang and lld need more memory than a runner has.
             -DLLVM_PARALLEL_LINK_JOBS=2
-            # No symbol tables, which the Windows binaries do not carry either, and the release options in every
-            # ThinLTO backend.
-            "-DCMAKE_EXE_LINKER_FLAGS=-Wl,--strip-all $LINK_OPTIONS"
+            # No symbol tables, which the Windows binaries do not carry either, the release options in every ThinLTO
+            # backend, and rpmalloc's malloc, free and operator new in every executable.
+            "-DCMAKE_EXE_LINKER_FLAGS=-Wl,--strip-all $LINK_OPTIONS $ALLOCATOR_OBJECT"
             '-DLLVM_ENABLE_PROJECTS=clang;lld'
             '-DLLVM_TARGETS_TO_BUILD=X86;AArch64'
             '-DLLVM_DISTRIBUTION_COMPONENTS=clang;lld;llvm-ar;llvm-ranlib;core-resource-headers;x86-resource-headers;arm-common-resource-headers;aarch64-resource-headers;utility-resource-headers'
