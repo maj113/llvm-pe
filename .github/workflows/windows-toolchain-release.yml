@@ -194,6 +194,24 @@ jobs:
           ninja -C build-stage1 clang lld llvm-lib
           if ($LASTEXITCODE -ne 0) { throw "Stage 1 ninja failed with exit code $LASTEXITCODE." }
 
+      # Experiment: mimalloc in place of the CRT's heap (and of rpmalloc): mimalloc's single-file build and
+      # llvm/utils/llvm-pe/mimalloc/crt-override.c in one library that every executable links first.
+      - name: Build mimalloc
+        shell: pwsh
+        run: |
+          $bin = Join-Path $env:RUNNER_TEMP 'bootstrap\bin'
+          $source = Join-Path $env:RUNNER_TEMP 'mimalloc'
+          git clone --depth 1 --branch v2.2.4 https://github.com/microsoft/mimalloc.git $source
+          if ((git -C $source rev-parse HEAD) -ne 'fbd8b99c2b828428947d70fdc046bb55609be93e') { throw 'mimalloc v2.2.4 moved.' }
+          $out = New-Item -ItemType Directory -Force -Path (Join-Path $env:RUNNER_TEMP 'mimalloc-out')
+          foreach ($file in "$source\src\static.c", "$env:GITHUB_WORKSPACE\llvm\utils\llvm-pe\mimalloc\crt-override.c") {
+            & (Join-Path $bin 'clang-cl.exe') /nologo /c /O2 /MT /GS- /DNDEBUG "/I$source\include" $file "/Fo$out\"
+            if ($LASTEXITCODE -ne 0) { throw "clang-cl failed on $file." }
+          }
+          & (Join-Path $bin 'llvm-lib.exe') /nologo "/out:$out\mimalloc-crt.lib" "$out\static.obj" "$out\crt-override.obj"
+          if ($LASTEXITCODE -ne 0) { throw 'llvm-lib failed.' }
+          "MIMALLOC_LIB=$out\mimalloc-crt.lib" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
       - name: Configure
         shell: pwsh
         env:
@@ -218,7 +236,6 @@ jobs:
             '-DLLVM_ENABLE_LTO=Thin',
             # Two concurrent LTO links of clang and lld need more memory than a runner has.
             '-DLLVM_PARALLEL_LINK_JOBS=2',
-            '-DLLVM_ENABLE_RPMALLOC=ON',
             '-DLLVM_ENABLE_PROJECTS=clang;lld',
             '-DLLVM_TARGETS_TO_BUILD=X86;AArch64',
             '-DLLVM_ENABLE_ASSERTIONS=OFF',
@@ -247,7 +264,7 @@ jobs:
             # functions by the profile's call graph, which /OPT:LLDBRANCHRELAX refuses, so the release links without
             # it.
             "-DLLVM_PROFDATA_FILE=$($pgo -replace '\\', '/')/windows-x86_64.profdata",
-            "-DCMAKE_EXE_LINKER_FLAGS=$($env:LINK_OPTIONS -replace ' /OPT:LLDBRANCHRELAX', '') /opt:lldlto=3",
+            "-DCMAKE_EXE_LINKER_FLAGS=$($env:LINK_OPTIONS -replace ' /OPT:LLDBRANCHRELAX', '') /opt:lldlto=3 /WHOLEARCHIVE:$($env:MIMALLOC_LIB -replace '\\', '/') $($env:MIMALLOC_LIB -replace '\\', '/')",
             # CMake's compiler checks would link with /debug, which /OPT:LLDBRANCHRELAX rejects.
             '-DCMAKE_TRY_COMPILE_CONFIGURATION=Release')
           # No stack buffer security cookies: CMake prepends CFLAGS/CXXFLAGS to the flags every
