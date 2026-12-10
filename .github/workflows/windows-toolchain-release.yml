@@ -235,7 +235,11 @@ jobs:
             # backends run at -O3 too.
             '-DCMAKE_C_FLAGS_RELEASE=/O2 /Ob2 /clang:-O3 /DNDEBUG',
             '-DCMAKE_CXX_FLAGS_RELEASE=/O2 /Ob2 /clang:-O3 /DNDEBUG',
-            "-DCMAKE_EXE_LINKER_FLAGS=$env:LINK_OPTIONS /opt:lldlto=3",
+            # PGO with the profile in the repository (llvm/utils/llvm-pe/pgo/README.md). lld-link then orders the
+            # functions by the profile's call graph, which /OPT:LLDBRANCHRELAX refuses, so the release links without
+            # it.
+            "-DLLVM_PROFDATA_FILE=$($env:GITHUB_WORKSPACE -replace '\\', '/')/llvm/utils/llvm-pe/pgo/windows-x86_64.profdata",
+            "-DCMAKE_EXE_LINKER_FLAGS=$($env:LINK_OPTIONS -replace ' /OPT:LLDBRANCHRELAX', '') /opt:lldlto=3",
             # CMake's compiler checks would link with /debug, which /OPT:LLDBRANCHRELAX rejects.
             '-DCMAKE_TRY_COMPILE_CONFIGURATION=Release')
           # No stack buffer security cookies: CMake prepends CFLAGS/CXXFLAGS to the flags every
@@ -539,6 +543,8 @@ jobs:
             -DLLVM_ENABLE_LIBEDIT=OFF
             -DLLVM_ENABLE_LIBPFM=OFF
             -DLLVM_PE_NO_UNWIND_TABLES=ON
+            # PGO with the profile in the repository (llvm/utils/llvm-pe/pgo/README.md).
+            "-DLLVM_PROFDATA_FILE=$GITHUB_WORKSPACE/llvm/utils/llvm-pe/pgo/linux-x86_64.profdata"
           )
           # No stack protector, as the Windows build's /GS-; ThinLTO carries it per function into the links. The release
           # options go to every compile as well.
