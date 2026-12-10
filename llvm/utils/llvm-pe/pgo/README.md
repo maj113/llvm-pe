@@ -28,4 +28,11 @@ half of the gain. Train again with each rebase onto upstream, or when the count 
    resource directory (`clang_rt.profile.lib`, `libclang_rt.profile.a`) for the link.
 2. Build MaiCord with that toolchain in a directory named `toolchain-<pinned tag>/bin` (the build tool gives the
    fork's options only to a toolchain under that name), clean, for each system above.
-3. `llvm-profdata merge -o <file> <dir>/*.profraw`, then `xz -9e <file>`.
+3. `llvm-profdata merge -o <file> <dir>/*.profraw`.
+4. The record of a function with internal linkage carries the path of its source file (`<path>;<name>`), and the
+   release job compiles from its checkout in `D:\a\llvm-pe\llvm-pe` (Windows) or `/home/runner/work/llvm-pe/llvm-pe`
+   (Linux). A profile trained in another checkout gets that prefix in its local records: `llvm-profdata merge --text`,
+   replace the checkout path, `llvm-profdata merge` back. Without it, 50,863 functions of the Windows profile (all
+   the local ones) had no record in the release build, and a third of the gain was lost. The release's Build step
+   counts them ("missing").
+5. `xz -9e <file>`.

@@ -253,22 +253,24 @@ jobs:
           # No stack buffer security cookies: CMake prepends CFLAGS/CXXFLAGS to the flags every
           # compile uses, and stack protection is a per-function attribute in the bitcode, so the
           # ThinLTO links follow it too, as they follow the target. The release options go to every
-          # compile as well.
-          $env:CFLAGS = "/GS- $env:TARGET_OPTIONS $env:LLVM_OPTIONS"
-          $env:CXXFLAGS = "/GS- $env:TARGET_OPTIONS $env:LLVM_OPTIONS"
+          # compile as well, and the compiles report the functions the profile has no record of.
+          $env:CFLAGS = "/GS- $env:TARGET_OPTIONS $env:LLVM_OPTIONS -mllvm -pgo-warn-missing-function"
+          $env:CXXFLAGS = "/GS- $env:TARGET_OPTIONS $env:LLVM_OPTIONS -mllvm -pgo-warn-missing-function"
           cmake -G Ninja -S llvm -B build @options
           if ($LASTEXITCODE -ne 0) { throw "cmake failed with exit code $LASTEXITCODE." }
 
-      # The build counts the functions whose profile no longer matches their code: a source or compiler change since
-      # the training (MSVC's headers included) drops their PGO quietly. Above 20, the run says so.
+      # The build counts the functions that the profile does not match: code or a compiler (MSVC's headers included)
+      # changed since the training, or the profile has no record of the function (a local function's record carries
+      # its source path). Above 20, the run says so.
       - name: Build
         shell: pwsh
         run: |
           ninja -C build clang lld llvm-ar 2>&1 | Tee-Object -FilePath build.log
           if ($LASTEXITCODE -ne 0) { throw "ninja failed with exit code $LASTEXITCODE." }
           $stale = @(Select-String -LiteralPath build.log -SimpleMatch 'control flow change detected (hash mismatch)').Count
-          Write-Host "Functions without their profile (hash mismatch): $stale"
-          if ($stale -gt 20) { Write-Host "::warning::$stale functions lost their PGO profile; train it again (llvm/utils/llvm-pe/pgo/README.md)." }
+          $missing = @(Select-String -LiteralPath build.log -SimpleMatch 'no profile data available for function').Count
+          Write-Host "Functions without their profile: $stale hash mismatches, $missing missing"
+          if ($stale + $missing -gt 20) { Write-Host "::warning::$($stale + $missing) functions without their PGO profile; train it again (llvm/utils/llvm-pe/pgo/README.md)." }
 
       - name: Package
         shell: pwsh
@@ -562,19 +564,21 @@ jobs:
           )
           xz -dc llvm/utils/llvm-pe/pgo/linux-x86_64.profdata.xz > "$RUNNER_TEMP/linux-x86_64.profdata"
           # No stack protector, as the Windows build's /GS-; ThinLTO carries it per function into the links. The release
-          # options go to every compile as well.
-          CFLAGS="-fno-stack-protector $LLVM_OPTIONS" CXXFLAGS="-fno-stack-protector $LLVM_OPTIONS" \
+          # options go to every compile as well, and the compiles report the functions the profile has no record of.
+          CFLAGS="-fno-stack-protector $LLVM_OPTIONS -mllvm -pgo-warn-missing-function" \
+            CXXFLAGS="-fno-stack-protector $LLVM_OPTIONS -mllvm -pgo-warn-missing-function" \
             cmake -G Ninja -S llvm -B build "${options[@]}"
 
       # Builds the distribution components and nothing else, and installs them into $RUNNER_TEMP/llvm-pe. Counts the
-      # functions whose profile no longer matches their code, as on Windows.
+      # functions without their profile, as on Windows.
       - name: Build
         run: |
           ninja -C build install-distribution 2>&1 | tee build.log
           stale=$(grep -cF 'control flow change detected (hash mismatch)' build.log || true)
-          echo "Functions without their profile (hash mismatch): $stale"
-          if [ "$stale" -gt 20 ]; then
-            echo "::warning::$stale functions lost their PGO profile; train it again (llvm/utils/llvm-pe/pgo/README.md)."
+          missing=$(grep -cF 'no profile data available for function' build.log || true)
+          echo "Functions without their profile: $stale hash mismatches, $missing missing"
+          if [ $(( stale + missing )) -gt 20 ]; then
+            echo "::warning::$(( stale + missing )) functions without their PGO profile; train it again (llvm/utils/llvm-pe/pgo/README.md)."
           fi
 
       - name: Package
