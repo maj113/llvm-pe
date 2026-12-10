@@ -9,7 +9,8 @@
 #            and Windows resource headers: rpmalloc, /GS-, static MSVC runtime,
 #            Haswell, -O3.
 #   linux    clang (and clang++), ld.lld, llvm-ar (and llvm-ranlib) with clang's
-#            core, x86, Arm and utility resource headers: -fno-stack-protector.
+#            core, x86, Arm and utility resource headers: mimalloc,
+#            -fno-stack-protector.
 # A toolchain-* tag push publishes both archives and their SHA-256 files as one
 # GitHub release (the publish job, the only one that can write); a manual run
 # only uploads them as workflow artifacts.
@@ -386,6 +387,9 @@ jobs:
       # the link options because CMake's compiler checks link before LLVM_ENABLE_LLD applies, and only lld takes -mllvm.
       LLVM_OPTIONS: -mllvm -enable-ipra -mllvm -x86-ipra-nocsr=false -mllvm -x86-function-alignment=1
       LINK_OPTIONS: -fuse-ld=lld -Wl,-mllvm,-enable-ipra -Wl,-mllvm,-x86-ipra-nocsr=false -Wl,-mllvm,-x86-function-alignment=1
+      # The allocator linked into every executable (the Build mimalloc step).
+      MIMALLOC_TAG: v2.2.4
+      MIMALLOC_COMMIT: fbd8b99c2b828428947d70fdc046bb55609be93e
     steps:
       - name: Validate tag
         if: github.event_name == 'push'
@@ -505,6 +509,34 @@ jobs:
           # clang++ and ld.lld come with clang and lld; llvm-ar and llvm-ranlib archive the release's bitcode.
           ninja -C build-stage1 clang lld llvm-ar llvm-ranlib
 
+      # mimalloc in place of glibc's malloc (its static override object, MI_BUILD_OBJECT), with the same output. With PGO,
+      # MaiCord's Linux client link took 35.7 s with glibc's malloc and huge pages, and 31.9 s with mimalloc (+100 MiB).
+      - name: Build mimalloc
+        env:
+          STAGE1: ${{ steps.probe.outputs.stage1 }}
+        run: |
+          if [ "$STAGE1" = true ]; then
+            bin="$GITHUB_WORKSPACE/build-stage1/bin"
+          elif [ -n "$BOOTSTRAP_LINUX_SHA256" ]; then
+            bin="$RUNNER_TEMP/bootstrap/bin"
+          else
+            bin=/usr/bin
+          fi
+          source="$RUNNER_TEMP/mimalloc"
+          git clone --depth 1 --branch "$MIMALLOC_TAG" https://github.com/microsoft/mimalloc.git "$source"
+          commit="$(git -C "$source" rev-parse HEAD)"
+          if [ "$commit" != "$MIMALLOC_COMMIT" ]; then
+            echo "mimalloc $MIMALLOC_TAG is $commit, not $MIMALLOC_COMMIT." >&2
+            exit 1
+          fi
+          cmake -G Ninja -S "$source" -B "$RUNNER_TEMP/mimalloc-build" -DCMAKE_BUILD_TYPE=Release \
+            "-DCMAKE_C_COMPILER=$bin/clang" -DMI_BUILD_OBJECT=ON -DMI_BUILD_SHARED=OFF -DMI_BUILD_STATIC=OFF \
+            -DMI_BUILD_TESTS=OFF -DMI_OVERRIDE=ON
+          ninja -C "$RUNNER_TEMP/mimalloc-build" mimalloc-obj
+          object="$(find "$RUNNER_TEMP/mimalloc-build" -name '*.o' -path '*mimalloc-obj*')"
+          cp "$object" "$RUNNER_TEMP/mimalloc.o"
+          echo "MIMALLOC_OBJECT=$RUNNER_TEMP/mimalloc.o" >> "$GITHUB_ENV"
+
       - name: Configure
         env:
           STAGE1: ${{ steps.probe.outputs.stage1 }}
@@ -529,9 +561,9 @@ jobs:
             -DLLVM_ENABLE_LTO=Thin
             # Two concurrent LTO links of clang and lld need more memory than a runner has.
             -DLLVM_PARALLEL_LINK_JOBS=2
-            # No symbol tables, which the Windows binaries do not carry either, and the release options in every
-            # ThinLTO backend.
-            "-DCMAKE_EXE_LINKER_FLAGS=-Wl,--strip-all $LINK_OPTIONS"
+            # No symbol tables, which the Windows binaries do not carry either, the release options in every ThinLTO
+            # backend, and mimalloc's malloc, free and operator new in every executable.
+            "-DCMAKE_EXE_LINKER_FLAGS=-Wl,--strip-all $LINK_OPTIONS $MIMALLOC_OBJECT"
             '-DLLVM_ENABLE_PROJECTS=clang;lld'
             '-DLLVM_TARGETS_TO_BUILD=X86;AArch64'
             '-DLLVM_DISTRIBUTION_COMPONENTS=clang;lld;llvm-ar;llvm-ranlib;core-resource-headers;x86-resource-headers;arm-common-resource-headers;aarch64-resource-headers;utility-resource-headers'
