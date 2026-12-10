@@ -1,0 +1,28 @@
+# Throwaway: the MSVC toolsets of the Windows runner images (Toolchain24). Runs on a push to toolchain/speed-msvc.
+name: MSVC probe
+on:
+  push:
+    branches:
+      - 'toolchain/speed-msvc'
+permissions:
+  contents: read
+jobs:
+  probe:
+    strategy:
+      matrix:
+        image: [windows-2025, windows-latest, windows-2022]
+    runs-on: ${{ matrix.image }}
+    steps:
+      - shell: pwsh
+        run: |
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+          & $vswhere -all -products * -format text | Select-String 'installationPath|catalog_productDisplayVersion|displayName'
+          foreach ($vs in (& $vswhere -all -products * -property installationPath)) {
+            Write-Host "== $vs"
+            Get-ChildItem (Join-Path $vs 'VC\Tools\MSVC') -Directory -ErrorAction SilentlyContinue | ForEach-Object { Write-Host "toolset $($_.Name)" }
+            $default = Join-Path $vs 'VC\Auxiliary\Build\Microsoft.VCToolsVersion.default.txt'
+            if (Test-Path $default) { Write-Host "default $(Get-Content $default)" }
+            Get-ChildItem (Join-Path $vs 'VC\Auxiliary\Build') -Filter 'Microsoft.VCToolsVersion.v14*.default.txt' -ErrorAction SilentlyContinue |
+              ForEach-Object { Write-Host "$($_.Name): $(Get-Content $_.FullName)" }
+          }
+          Get-ChildItem 'C:\Program Files (x86)\Windows Kits\10\Include' -Directory | ForEach-Object { Write-Host "sdk $($_.Name)" }
