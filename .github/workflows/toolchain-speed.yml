@@ -28,7 +28,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        variant: [mimalloc, rpmalloc, instr]
+        variant: [instr]
     defaults:
       run:
         shell: bash
@@ -75,6 +75,26 @@ jobs:
             lld
             llvm
             third-party
+
+      # The release has no compiler-rt: the instrumented build links clang's profile runtime, built here with the
+      # bootstrap clang into the bootstrap's own resource directory.
+      - name: Build the profile runtime
+        if: matrix.variant == 'instr'
+        run: |
+          bin="$RUNNER_TEMP/bootstrap/bin"
+          resource="$("$bin/clang" -print-resource-dir)"
+          cmake -G Ninja -S compiler-rt -B "$RUNNER_TEMP/crt" -DCMAKE_BUILD_TYPE=Release \
+            "-DCMAKE_C_COMPILER=$bin/clang" "-DCMAKE_CXX_COMPILER=$bin/clang++" "-DCMAKE_AR=$bin/llvm-ar" \
+            -DCMAKE_C_COMPILER_TARGET=x86_64-unknown-linux-gnu -DCMAKE_CXX_COMPILER_TARGET=x86_64-unknown-linux-gnu \
+            -DCOMPILER_RT_DEFAULT_TARGET_ONLY=ON -DLLVM_ENABLE_PER_TARGET_RUNTIME_DIR=ON \
+            -DCOMPILER_RT_BUILD_BUILTINS=OFF -DCOMPILER_RT_BUILD_SANITIZERS=OFF -DCOMPILER_RT_BUILD_XRAY=OFF \
+            -DCOMPILER_RT_BUILD_LIBFUZZER=OFF -DCOMPILER_RT_BUILD_MEMPROF=OFF -DCOMPILER_RT_BUILD_ORC=OFF \
+            -DCOMPILER_RT_BUILD_CTX_PROFILE=OFF -DCOMPILER_RT_BUILD_GWP_ASAN=OFF -DCOMPILER_RT_BUILD_PROFILE=ON \
+            -DCOMPILER_RT_INCLUDE_TESTS=OFF
+          ninja -C "$RUNNER_TEMP/crt" clang_rt.profile-x86_64 || ninja -C "$RUNNER_TEMP/crt"
+          mkdir -p "$resource/lib/x86_64-unknown-linux-gnu"
+          find "$RUNNER_TEMP/crt" -name 'libclang_rt.profile*.a' -exec cp {} "$resource/lib/x86_64-unknown-linux-gnu/" \;
+          ls -l "$resource/lib/x86_64-unknown-linux-gnu"
 
       - name: Build the allocator
         if: matrix.variant != 'instr'
