@@ -1,0 +1,193 @@
+# Experimental builds of the Linux toolchain for MaiCord's link-time measurements (Toolchain19, wave 24): the release
+# configuration of windows-toolchain-release.yml's Linux job, with one change per variant. A push to a
+# toolchain/speed-* branch runs it and uploads each variant as a workflow artifact; it publishes nothing.
+#   mimalloc  mimalloc's static override object (MI_BUILD_OBJECT) linked into clang and lld
+#   rpmalloc  LLVM's own rpmalloc (llvm/lib/Support/rpmalloc) with its malloc and pthread_create overrides
+#   instr     LLVM_BUILD_INSTRUMENTED=IR without LTO, plus llvm-profdata: profiles go to /tmp/llvm-pe-profiles
+name: Toolchain speed variants
+
+on:
+  push:
+    branches:
+      - 'toolchain/speed-*'
+
+permissions:
+  contents: read
+
+env:
+  BOOTSTRAP_LINUX_TAG: toolchain-2026.11.30.2
+  BOOTSTRAP_LINUX_SHA256: f4bec7b0fff85f874a2852575e3588e131b778b63dd343d39a35904095586974
+  MIMALLOC_TAG: v2.2.4
+
+jobs:
+  linux:
+    name: Linux ${{ matrix.variant }}
+    if: github.repository == 'maj113/llvm-pe'
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [mimalloc, rpmalloc, instr]
+    defaults:
+      run:
+        shell: bash
+    env:
+      ASSET: llvm-pe-x86_64-linux-${{ matrix.variant }}.tar.xz
+      LLVM_OPTIONS: -mllvm -enable-ipra -mllvm -x86-ipra-nocsr=false -mllvm -x86-function-alignment=1
+      LINK_OPTIONS: -fuse-ld=lld -Wl,-mllvm,-enable-ipra -Wl,-mllvm,-x86-ipra-nocsr=false -Wl,-mllvm,-x86-function-alignment=1
+    steps:
+      - name: Restore the bootstrap toolchain
+        id: bootstrap
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/bootstrap
+          key: llvm-pe-bootstrap-linux-${{ env.BOOTSTRAP_LINUX_TAG }}-${{ env.BOOTSTRAP_LINUX_SHA256 }}
+
+      - name: Fetch the bootstrap toolchain
+        if: steps.bootstrap.outputs.cache-hit != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          download="$RUNNER_TEMP/bootstrap-download"
+          gh release download "$BOOTSTRAP_LINUX_TAG" --repo "$GITHUB_REPOSITORY" --pattern llvm-pe-x86_64-linux.tar.xz --dir "$download"
+          echo "$BOOTSTRAP_LINUX_SHA256  $download/llvm-pe-x86_64-linux.tar.xz" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/bootstrap"
+          tar -xJf "$download/llvm-pe-x86_64-linux.tar.xz" -C "$RUNNER_TEMP/bootstrap"
+
+      - name: Install the host tools
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          sudo apt-get update -o Acquire::Retries=5
+          sudo apt-get install -y --no-install-recommends -o Acquire::Retries=5 ninja-build
+
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+          sparse-checkout: |
+            cmake
+            clang
+            compiler-rt
+            libc
+            lld
+            llvm
+            third-party
+
+      - name: Build the allocator
+        if: matrix.variant != 'instr'
+        env:
+          VARIANT: ${{ matrix.variant }}
+        run: |
+          bin="$RUNNER_TEMP/bootstrap/bin"
+          out="$RUNNER_TEMP/allocator"
+          mkdir -p "$out"
+          if [ "$VARIANT" = mimalloc ]; then
+            git clone --depth 1 --branch "$MIMALLOC_TAG" https://github.com/microsoft/mimalloc.git "$RUNNER_TEMP/mimalloc"
+            cmake -G Ninja -S "$RUNNER_TEMP/mimalloc" -B "$RUNNER_TEMP/mimalloc-build" -DCMAKE_BUILD_TYPE=Release \
+              "-DCMAKE_C_COMPILER=$bin/clang" -DMI_BUILD_OBJECT=ON -DMI_BUILD_SHARED=OFF -DMI_BUILD_STATIC=OFF \
+              -DMI_BUILD_TESTS=OFF -DMI_OVERRIDE=ON
+            ninja -C "$RUNNER_TEMP/mimalloc-build" mimalloc-obj
+            find "$RUNNER_TEMP/mimalloc-build" -name '*.o' -path '*mimalloc-obj*' -exec cp {} "$out/allocator.o" \;
+          else
+            "$bin/clang" -O3 -fno-stack-protector -DNDEBUG -DENABLE_OVERRIDE=1 -DENABLE_PRELOAD=1 \
+              -c llvm/lib/Support/rpmalloc/rpmalloc.c -o "$out/allocator.o"
+          fi
+          ls -l "$out/allocator.o"
+          echo "ALLOCATOR=$out/allocator.o" >> "$GITHUB_ENV"
+
+      - name: Configure
+        env:
+          VARIANT: ${{ matrix.variant }}
+        run: |
+          bin="$RUNNER_TEMP/bootstrap/bin"
+          "$bin/clang" --version
+          components='clang;lld;llvm-ar;llvm-ranlib;core-resource-headers;x86-resource-headers;arm-common-resource-headers;aarch64-resource-headers;utility-resource-headers'
+          options=(
+            -DCMAKE_BUILD_TYPE=Release
+            "-DCMAKE_INSTALL_PREFIX=$RUNNER_TEMP/llvm-pe"
+            "-DCMAKE_C_COMPILER=$bin/clang"
+            "-DCMAKE_CXX_COMPILER=$bin/clang++"
+            "-DCMAKE_AR=$bin/llvm-ar"
+            "-DCMAKE_RANLIB=$bin/llvm-ranlib"
+            -DLLVM_ENABLE_LLD=ON
+            -DLLVM_PARALLEL_LINK_JOBS=2
+            '-DLLVM_ENABLE_PROJECTS=clang;lld'
+            '-DLLVM_TARGETS_TO_BUILD=X86;AArch64'
+            -DCLANG_LINKS_TO_CREATE=clang++
+            -DLLVM_ENABLE_ASSERTIONS=OFF
+            -DLLVM_ENABLE_PLUGINS=OFF
+            -DLLVM_INCLUDE_TESTS=OFF
+            -DLLVM_INCLUDE_BENCHMARKS=OFF
+            -DLLVM_INCLUDE_EXAMPLES=OFF
+            -DLLVM_INCLUDE_DOCS=OFF
+            -DCLANG_INCLUDE_TESTS=OFF
+            -DCLANG_INCLUDE_DOCS=OFF
+            -DCLANG_ENABLE_CIR=OFF
+            -DCLANG_ENABLE_STATIC_ANALYZER=OFF
+            -DCLANG_ENABLE_OBJC_REWRITER=OFF
+            -DLLD_ENABLE_COFF=OFF
+            -DLLD_ENABLE_MACHO=OFF
+            -DLLD_ENABLE_MINGW=OFF
+            -DLLD_ENABLE_WASM=OFF
+            -DLLVM_ENABLE_LIBXML2=OFF
+            -DLLVM_ENABLE_ZLIB=OFF
+            -DLLVM_ENABLE_ZSTD=OFF
+            -DLLVM_ENABLE_LIBEDIT=OFF
+            -DLLVM_ENABLE_LIBPFM=OFF
+            -DLLVM_PE_NO_UNWIND_TABLES=ON
+          )
+          if [ "$VARIANT" = instr ]; then
+            options+=(
+              -DLLVM_BUILD_INSTRUMENTED=IR
+              -DLLVM_PROFILE_DATA_DIR=/tmp/llvm-pe-profiles
+              "-DLLVM_DISTRIBUTION_COMPONENTS=$components;llvm-profdata"
+              "-DCMAKE_EXE_LINKER_FLAGS=-Wl,--strip-all $LINK_OPTIONS"
+            )
+          else
+            options+=(
+              -DLLVM_ENABLE_LTO=Thin
+              "-DLLVM_DISTRIBUTION_COMPONENTS=$components"
+              "-DCMAKE_EXE_LINKER_FLAGS=-Wl,--strip-all $LINK_OPTIONS $ALLOCATOR"
+            )
+          fi
+          CFLAGS="-fno-stack-protector $LLVM_OPTIONS" CXXFLAGS="-fno-stack-protector $LLVM_OPTIONS" \
+            cmake -G Ninja -S llvm -B build "${options[@]}"
+
+      - name: Build
+        run: |
+          start=$(date +%s)
+          ninja -C build install-distribution
+          echo "Build: $(( $(date +%s) - start )) s"
+
+      - name: Package
+        env:
+          VARIANT: ${{ matrix.variant }}
+        run: |
+          stage="$RUNNER_TEMP/llvm-pe"
+          bin="$stage/bin"
+          cp llvm/LICENSE.TXT "$stage/LICENSE.TXT"
+          ls -lA "$bin"
+          "$bin/clang" --version
+          if [ "$VARIANT" != instr ]; then
+            # The allocator is the image's own: its malloc, not libc's, is the one the dynamic linker binds.
+            nm -D --defined-only "$bin/clang" | grep -E ' (malloc|free|_Znwm)$' || true
+          fi
+          archive="$GITHUB_WORKSPACE/$ASSET"
+          mapfile -t entries < <(ls -A "$stage")
+          tar -C "$stage" --sort=name --owner=0 --group=0 --numeric-owner -cf - "${entries[@]}" | xz -9 -T0 > "$archive"
+          sha256sum "$archive" | cut -d ' ' -f 1 > "$archive.sha256"
+          echo "$ASSET: $(cat "$archive.sha256") ($(stat -c %s "$archive") bytes)"
+
+      - name: Upload the toolchain
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: llvm-pe-x86_64-linux-${{ matrix.variant }}
+          path: |
+            ${{ env.ASSET }}
+            ${{ env.ASSET }}.sha256
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
