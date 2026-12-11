@@ -260,8 +260,9 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "cmake failed with exit code $LASTEXITCODE." }
 
       # The build counts the functions that the profile does not match: code or a compiler (MSVC's headers included)
-      # changed since the training, or the profile has no record of the function (a local function's record carries
-      # its source path). Above 20, the run says so.
+      # changed since the training (hash mismatches; above 20, the run says so), or the profile has no record of the
+      # function ("missing": the tools the training does not run, and every local function when the training's
+      # source path was not this checkout's; llvm/utils/llvm-pe/pgo/README.md).
       - name: Build
         shell: pwsh
         run: |
@@ -270,7 +271,7 @@ jobs:
           $stale = @(Select-String -LiteralPath build.log -SimpleMatch 'control flow change detected (hash mismatch)').Count
           $missing = @(Select-String -LiteralPath build.log -SimpleMatch 'no profile data available for function').Count
           Write-Host "Functions without their profile: $stale hash mismatches, $missing missing"
-          if ($stale + $missing -gt 20) { Write-Host "::warning::$($stale + $missing) functions without their PGO profile; train it again (llvm/utils/llvm-pe/pgo/README.md)." }
+          if ($stale -gt 20) { Write-Host "::warning::$stale functions changed since the PGO training; train it again (llvm/utils/llvm-pe/pgo/README.md)." }
 
       - name: Package
         shell: pwsh
@@ -577,8 +578,8 @@ jobs:
           stale=$(grep -cF 'control flow change detected (hash mismatch)' build.log || true)
           missing=$(grep -cF 'no profile data available for function' build.log || true)
           echo "Functions without their profile: $stale hash mismatches, $missing missing"
-          if [ $(( stale + missing )) -gt 20 ]; then
-            echo "::warning::$(( stale + missing )) functions without their PGO profile; train it again (llvm/utils/llvm-pe/pgo/README.md)."
+          if [ "$stale" -gt 20 ]; then
+            echo "::warning::$stale functions changed since the PGO training; train it again (llvm/utils/llvm-pe/pgo/README.md)."
           fi
 
       - name: Package
