@@ -706,8 +706,8 @@ jobs:
           done
           linux_host="clang from $BOOTSTRAP_LINUX_TAG"
           if [ -z "$BOOTSTRAP_LINUX_SHA256" ]; then linux_host="the runner's distribution clang"; fi
-          notes="x86-64 toolchains built from $GITHUB_REPOSITORY@$GITHUB_SHA (X86 and AArch64 targets, Release, ThinLTO):
-          - llvm-pe-x86_64-windows.zip: clang-cl, lld-link, ld.lld and llvm-lib (static MSVC runtime, rpmalloc allocator, /GS-), built by clang-cl from $BOOTSTRAP_TAG.
+          notes="x86-64 toolchains built from $GITHUB_REPOSITORY@$GITHUB_SHA (X86 and AArch64 targets, Release, ThinLTO, PGO from llvm/utils/llvm-pe/pgo):
+          - llvm-pe-x86_64-windows.zip: clang-cl, lld-link and llvm-lib, each once (a link to it named clang.exe, clang++.exe, ld.lld.exe or llvm-ar.exe selects that mode); static MSVC runtime, rpmalloc allocator, /GS-; built by clang-cl from $BOOTSTRAP_TAG.
           - llvm-pe-x86_64-linux.tar.xz: clang, clang++, ld.lld, llvm-ar and llvm-ranlib (-fno-stack-protector), built by $linux_host."
           gh release create "$GITHUB_REF_NAME" "${assets[@]}" "${assets[@]/%/.sha256}" \
             --repo "$GITHUB_REPOSITORY" \
