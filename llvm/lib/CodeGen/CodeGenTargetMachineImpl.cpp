@@ -277,8 +277,14 @@ bool CodeGenTargetMachineImpl::addPassesToEmitFile(
   // Add common CodeGen passes.
   if (!MMIWP)
     MMIWP = new MachineModuleInfoWrapperPass(this);
+  // llvm-pe: machine code generation on several threads only for an object
+  // file: temporary labels (EH labels made during instruction selection) are
+  // numbered in compile order, and only assembly or saved temporary labels
+  // show their names.
   TargetPassConfig *PassConfig = addPassesToGenerateCode(
-      *this, PM, DisableVerify, *MMIWP, /*AllowParallel=*/true);
+      *this, PM, DisableVerify, *MMIWP,
+      /*AllowParallel=*/FileType != CodeGenFileType::AssemblyFile &&
+          !Options.MCOptions.MCSaveTempLabels);
   if (!PassConfig)
     return true;
 
