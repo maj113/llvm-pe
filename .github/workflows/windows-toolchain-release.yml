@@ -683,7 +683,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
-      contents: write # gh release create
+      contents: write # the release and its assets
     steps:
       - name: Download the toolchains
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -709,8 +709,17 @@ jobs:
           notes="x86-64 toolchains built from $GITHUB_REPOSITORY@$GITHUB_SHA (X86 and AArch64 targets, Release, ThinLTO, PGO from llvm/utils/llvm-pe/pgo):
           - llvm-pe-x86_64-windows.zip: clang-cl, lld-link and llvm-lib, each once (a link to it named clang.exe, clang++.exe, ld.lld.exe or llvm-ar.exe selects that mode); static MSVC runtime, rpmalloc allocator, /GS-; built by clang-cl from $BOOTSTRAP_TAG.
           - llvm-pe-x86_64-linux.tar.xz: clang, clang++, ld.lld, llvm-ar and llvm-ranlib (-fno-stack-protector), built by $linux_host."
-          gh release create "$GITHUB_REF_NAME" "${assets[@]}" "${assets[@]/%/.sha256}" \
-            --repo "$GITHUB_REPOSITORY" \
-            --target "$GITHUB_SHA" \
-            --title "$GITHUB_REF_NAME" \
-            --notes "$notes"
+          # The release as a draft, its assets, then the release published. A failed API call prints the response
+          # headers: x-accepted-github-permissions names the permissions the request needs, and GitHub support
+          # traces x-github-request-id (toolchain-2026.12.10 got HTTP 403 twice here, with contents: write).
+          api() {
+            if ! gh api -i "$@" > response.http; then
+              cat response.http >&2
+              return 1
+            fi
+          }
+          api -X POST "repos/$GITHUB_REPOSITORY/releases" -f tag_name="$GITHUB_REF_NAME" \
+            -f target_commitish="$GITHUB_SHA" -f name="$GITHUB_REF_NAME" -f body="$notes" -F draft=true
+          id=$(awk 'body { print } /^\r?$/ { body = 1 }' response.http | jq -r .id)
+          gh release upload "$GITHUB_REF_NAME" "${assets[@]}" "${assets[@]/%/.sha256}" --repo "$GITHUB_REPOSITORY"
+          api -X PATCH "repos/$GITHUB_REPOSITORY/releases/$id" -F draft=false
