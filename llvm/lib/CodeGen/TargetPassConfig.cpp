@@ -658,7 +658,7 @@ void TargetPassConfig::printAndVerify(const std::string &Banner) {
 }
 
 void TargetPassConfig::addPrintPass(const std::string &Banner) {
-  if (Opts.print_after_isel && !leavesOutPasses())
+  if (Opts.print_after_isel)
     PM->add(createMachineFunctionPrinterPass(dbgs(), Banner));
 }
 
@@ -668,18 +668,15 @@ void TargetPassConfig::addVerifyPass(const std::string &Banner) {
 }
 
 void TargetPassConfig::addDebugifyPass() {
-  if (!leavesOutPasses())
-    PM->add(createDebugifyMachineModulePass());
+  PM->add(createDebugifyMachineModulePass());
 }
 
 void TargetPassConfig::addStripDebugPass() {
-  if (!leavesOutPasses())
-    PM->add(createStripDebugMachineModuleLegacyPass(/*OnlyDebugified=*/true));
+  PM->add(createStripDebugMachineModuleLegacyPass(/*OnlyDebugified=*/true));
 }
 
 void TargetPassConfig::addCheckDebugPass() {
-  if (!leavesOutPasses())
-    PM->add(createCheckDebugMachineModuleLegacyPass());
+  PM->add(createCheckDebugMachineModuleLegacyPass());
 }
 
 void TargetPassConfig::addMachinePrePasses(bool AllowDebugify) {

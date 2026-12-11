@@ -273,12 +273,15 @@ void TargetPassConfig::setParallelMachineCodeGen(
 /// output is observed in their order: without the outliner the serial pipeline
 /// prints the functions in call graph order, which the main pipeline's
 /// module-order printer would not keep; IR/MIR printing, debug output and
-/// pass timing come out per pass as functions are compiled.
+/// pass timing come out per pass as functions are compiled; debugify adds
+/// module passes around every machine pass.
 void TargetPassConfig::beginPCGRange() {
   if (Role == PCGRole::Main) {
     if (!addsMachineOutliner() || Opts.print_after_isel ||
         shouldPrintBeforeSomePass() || shouldPrintAfterSomePass() ||
-        TimePassesIsEnabled || DebugFlag) {
+        TimePassesIsEnabled || DebugFlag ||
+        valueOr(Opts.debugify_and_strip_all_safe, false) ||
+        valueOr(Opts.debugify_check_and_strip_all_safe, false)) {
       Role = PCGRole::Serial;
       PCG.reset();
       return;
@@ -541,13 +544,14 @@ bool RunPass::runOnModule(Module &M) {
       if (auto *CI = dyn_cast<CallInst>(U))
         (void)ACT.getAssumptionCache(*CI->getFunction()).assumptions();
   // Fill the lazily computed caches of objects that every thread reads: the
-  // target machine's subtargets, their registers' alias lists and intrinsic
-  // support, the formal arguments and library function kinds of every
-  // function (callees too).
+  // subtargets of the functions to compile, their registers' alias lists and
+  // intrinsic support, the formal arguments and library function kinds of
+  // every function (callees too).
   SmallPtrSet<const TargetSubtargetInfo *, 4> Subtargets;
+  for (Function *F : Order)
+    Subtargets.insert(TM.getSubtargetImpl(*F));
   TargetLibraryInfoImpl TLII(TM.getTargetTriple());
   for (Function &F : M) {
-    Subtargets.insert(TM.getSubtargetImpl(F));
     (void)F.arg_begin();
     (void)TLII.getLibFunc(F);
   }
