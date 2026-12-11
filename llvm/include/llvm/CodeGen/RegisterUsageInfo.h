@@ -24,8 +24,6 @@
 #include "llvm/Pass.h"
 #include "llvm/PassRegistry.h"
 #include <cstdint>
-#include <memory>
-#include <mutex>
 #include <vector>
 
 namespace llvm {
@@ -35,15 +33,6 @@ class TargetMachine;
 
 class PhysicalRegisterUsageInfo {
 public:
-  PhysicalRegisterUsageInfo() = default;
-  PhysicalRegisterUsageInfo(PhysicalRegisterUsageInfo &&Other)
-      : RegMasks(std::move(Other.RegMasks)), TM(Other.TM) {}
-  PhysicalRegisterUsageInfo &operator=(PhysicalRegisterUsageInfo &&Other) {
-    RegMasks = std::move(Other.RegMasks);
-    TM = Other.TM;
-    return *this;
-  }
-
   /// Set TargetMachine which is used to print analysis.
   LLVM_ABI void setTargetMachine(const TargetMachine &TM);
 
@@ -69,8 +58,6 @@ private:
   /// In RegMask 0 means register used (clobbered) by function.
   /// and 1 means content of register will be preserved around function call.
   DenseMap<const Function *, std::vector<uint32_t>> RegMasks;
-  /// llvm-pe: guards RegMasks during parallel machine code generation.
-  std::mutex Lock;
 
   const TargetMachine *TM = nullptr;
 };

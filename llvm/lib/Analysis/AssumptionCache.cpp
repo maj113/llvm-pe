@@ -320,6 +320,8 @@ void AssumptionCacheTracker::FunctionCallbackVH::deleted() {
 }
 
 AssumptionCache &AssumptionCacheTracker::getAssumptionCache(Function &F) {
+  if (Main)
+    return Main->getAssumptionCache(F);
   // We probe the function map twice to try and avoid creating a value handle
   // around the function in common cases. This makes insertion a bit slower,
   // but if we have to insert we're going to scan the whole function so that
@@ -363,6 +365,9 @@ void AssumptionCacheTracker::verifyAnalysis() const {
 }
 
 AssumptionCacheTracker::AssumptionCacheTracker() : ImmutablePass(ID) {}
+
+AssumptionCacheTracker::AssumptionCacheTracker(AssumptionCacheTracker &Main)
+    : ImmutablePass(ID), Main(&Main) {}
 
 AssumptionCacheTracker::~AssumptionCacheTracker() = default;
 

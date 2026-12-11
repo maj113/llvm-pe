@@ -11,6 +11,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "llvm/CodeGen/CodeGenTargetMachineImpl.h"
+#include "llvm/Analysis/AssumptionCache.h"
 #include "llvm/Analysis/RuntimeLibcallInfo.h"
 #include "llvm/Analysis/TargetLibraryInfo.h"
 #include "llvm/CodeGen/AsmPrinter.h"
@@ -121,18 +122,25 @@ static void addTargetLibraryPasses(CodeGenTargetMachineImpl &TM,
 
 /// llvm-pe: one thread's copy of the parallel range of the pipeline (see
 /// ParallelMachineCodeGen.h), built as addPassesToGenerateCode builds the
-/// whole pipeline, on the main pipeline's MachineModuleInfo and IPRA masks.
+/// whole pipeline. It uses the analyses of the main pipeline that keep state
+/// across functions and that pipeline's library info (which its creator
+/// configures), so it sees what the serial pipeline sees.
 static std::unique_ptr<legacy::FunctionPassManager>
 createParallelCodeGenWorker(CodeGenTargetMachineImpl &TM, Module &M,
-                            bool DisableVerify, MachineModuleInfo &MMI,
-                            PhysicalRegisterUsageInfo &PRUI) {
+                            bool DisableVerify, Pass &Main) {
   auto FPM = std::make_unique<legacy::FunctionPassManager>(&M);
   TargetPassConfig *PassConfig = TM.createPassConfig(*FPM);
   PassConfig->setDisableVerify(DisableVerify);
   PassConfig->setParallelMachineCodeGenWorker();
   FPM->add(PassConfig);
-  FPM->add(new MachineModuleInfoWrapperPass(MMI));
-  FPM->add(new PhysicalRegisterUsageInfoWrapperLegacy(PRUI));
+  FPM->add(new MachineModuleInfoWrapperPass(
+      Main.getAnalysis<MachineModuleInfoWrapperPass>().getMMI()));
+  FPM->add(new PhysicalRegisterUsageInfoWrapperLegacy(
+      Main.getAnalysis<PhysicalRegisterUsageInfoWrapperLegacy>().getPRUI()));
+  FPM->add(
+      new AssumptionCacheTracker(Main.getAnalysis<AssumptionCacheTracker>()));
+  FPM->add(new TargetLibraryInfoWrapperPass(
+      Main.getAnalysis<TargetLibraryInfoWrapperPass>().getTLI(*M.begin())));
   addTargetLibraryPasses(TM, *FPM, PassConfig);
   if (PassConfig->addISelPasses())
     report_fatal_error("parallel machine code generation: no instruction "
@@ -162,9 +170,8 @@ addPassesToGenerateCode(CodeGenTargetMachineImpl &TM, PassManagerBase &PM,
       (Threads > 1 || pcg::profileRequested())) {
     auto P = std::make_shared<pcg::Pipeline>();
     P->Threads = Threads;
-    P->Factory = [&TM, DisableVerify](Module &M, MachineModuleInfo &MMI,
-                                      PhysicalRegisterUsageInfo &PRUI) {
-      return createParallelCodeGenWorker(TM, M, DisableVerify, MMI, PRUI);
+    P->Factory = [&TM, DisableVerify](Module &M, Pass &Main) {
+      return createParallelCodeGenWorker(TM, M, DisableVerify, Main);
     };
     PassConfig->setParallelMachineCodeGen(std::move(P));
   }

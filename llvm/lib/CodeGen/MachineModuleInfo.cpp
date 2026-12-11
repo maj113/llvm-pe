@@ -70,50 +70,16 @@ MachineModuleInfo::~MachineModuleInfo() { finalize(); }
 
 MachineFunction *
 MachineModuleInfo::getMachineFunction(const Function &F) const {
-  if (Concurrent) {
-    sys::SmartScopedReader<true> Lock(ConcurrentLock);
-    auto I = MachineFunctions.find(&F);
-    return I != MachineFunctions.end() ? I->second.get() : nullptr;
-  }
   auto I = MachineFunctions.find(&F);
   return I != MachineFunctions.end() ? I->second.get() : nullptr;
 }
 
 MachineFunction &MachineModuleInfo::getOrCreateMachineFunction(Function &F) {
-  if (Concurrent) {
-    // llvm-pe: each thread keeps its own last request: every machine pass
-    // asks for the function it runs on.
-    thread_local const MachineModuleInfo *CachedMMI = nullptr;
-    thread_local unsigned CachedEpoch = 0;
-    thread_local const Function *CachedRequest = nullptr;
-    thread_local MachineFunction *CachedResult = nullptr;
-    if (CachedMMI == this && CachedEpoch == ConcurrentEpoch &&
-        CachedRequest == &F)
-      return *CachedResult;
-    MachineFunction *MF = getMachineFunction(F);
-    if (!MF) {
-      sys::SmartScopedWriter<true> Lock(ConcurrentLock);
-      auto I = MachineFunctions.insert(
-          std::make_pair(&F, std::unique_ptr<MachineFunction>()));
-      if (I.second) {
-        const TargetSubtargetInfo &STI = *TM.getSubtargetImpl(F);
-        I.first->second.reset(
-            new MachineFunction(F, TM, STI, getContext(), NextFnNum++));
-        I.first->second->initTargetMachineFunctionInfo(STI);
-        TM.registerMachineRegisterInfoCallback(*I.first->second);
-      }
-      MF = I.first->second.get();
-    }
-    CachedMMI = this;
-    CachedEpoch = ConcurrentEpoch;
-    CachedRequest = &F;
-    CachedResult = MF;
-    return *MF;
-  }
-
   // Shortcut for the common case where a sequence of MachineFunctionPasses
-  // all query for the same Function.
-  if (LastRequest == &F)
+  // all query for the same Function. llvm-pe: not while several threads ask
+  // (parallel machine code generation, which creates the MachineFunctions
+  // before).
+  if (!Concurrent && LastRequest == &F)
     return *LastResult;
 
   auto I = MachineFunctions.insert(
@@ -133,9 +99,12 @@ MachineFunction &MachineModuleInfo::getOrCreateMachineFunction(Function &F) {
   } else {
     MF = I.first->second.get();
   }
+  assert((!Concurrent || !I.second) && "MachineFunction created concurrently");
 
-  LastRequest = &F;
-  LastResult = MF;
+  if (!Concurrent) {
+    LastRequest = &F;
+    LastResult = MF;
+  }
   return *MF;
 }
 

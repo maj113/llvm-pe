@@ -39,7 +39,6 @@
 #include "llvm/MC/MCSymbol.h"
 #include "llvm/Pass.h"
 #include "llvm/Support/Compiler.h"
-#include "llvm/Support/RWMutex.h"
 #include <memory>
 #include <utility>
 #include <vector>
@@ -116,11 +115,9 @@ class MachineModuleInfo {
   // Add to this set once a function has been fully processed.
   DenseSet<const Function *> FinalizedMFs;
 
-  /// llvm-pe: MachineFunctions are looked up and created from several threads
+  /// llvm-pe: several threads ask for their functions' MachineFunctions
   /// (parallel machine code generation).
   bool Concurrent = false;
-  unsigned ConcurrentEpoch = 0;
-  mutable sys::SmartRWMutex<true> ConcurrentLock;
 
   MachineModuleInfo &operator=(MachineModuleInfo &&MMII) = delete;
 
@@ -148,11 +145,9 @@ public:
 
   const Module *getModule() const { return TheModule; }
 
-  /// llvm-pe: lets several threads look up and create MachineFunctions.
-  void setConcurrent(bool C) {
-    Concurrent = C;
-    ConcurrentEpoch += C;
-  }
+  /// llvm-pe: while set, several threads ask for the MachineFunctions, which
+  /// exist already.
+  void setConcurrent(bool C) { Concurrent = C; }
 
   /// Returns the MachineFunction constructed for the IR function \p F.
   /// Creates a new MachineFunction if none exists yet.

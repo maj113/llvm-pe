@@ -57,7 +57,6 @@
 #include "llvm/Transforms/Utils/LowerIFunc.h"
 #include "llvm/Transforms/Vectorize/LoopIdiomVectorize.h"
 #include <memory>
-#include <mutex>
 
 using namespace llvm;
 
@@ -266,15 +265,10 @@ AArch64TargetMachine::~AArch64TargetMachine() = default;
 const AArch64Subtarget *
 AArch64TargetMachine::getSubtargetImpl(const Function &F) const {
   // Constructing the subtarget key is not cheap, avoid rebuilding it for
-  // repeated queries with the same function attributes. llvm-pe: while
-  // machine code generation runs on several threads, the one-entry cache is
-  // not used and the map is locked (frame helpers created then may need a new
-  // subtarget).
+  // repeated queries with the same function attributes. llvm-pe: not while
+  // machine code generation runs on several threads, which find the
+  // subtargets that it created before.
   bool Concurrent = pcg::isConcurrent();
-  static std::mutex ConcurrentLock;
-  std::unique_lock<std::mutex> Lock(ConcurrentLock, std::defer_lock);
-  if (Concurrent)
-    Lock.lock();
   AttributeSet FnAttrs = F.getAttributes().getFnAttrs();
   if (!Concurrent && LastSubtarget && LastSubtargetAttrs == FnAttrs)
     return LastSubtarget;

@@ -9,9 +9,10 @@
 /// \file
 /// llvm-pe: while machine code generation runs on several threads
 /// (llvm/CodeGen/ParallelMachineCodeGen.h), the context's uniquing tables
-/// (constants, types, metadata, attributes), value handles, value names and
-/// instruction metadata are changed under one recursive lock. Outside that
-/// phase the guard only tests a flag.
+/// (constants, types, metadata, attributes) and value handles are used under
+/// one recursive lock. Value names and metadata attachments, whose readers do
+/// not lock, do not change then (asserted). Outside that phase the guard only
+/// tests a flag.
 ///
 //===----------------------------------------------------------------------===//
 
@@ -19,7 +20,6 @@
 #define LLVM_LIB_IR_CONCURRENTCONTEXT_H
 
 #include <atomic>
-#include <cstdint>
 #include <mutex>
 
 namespace llvm {
@@ -31,9 +31,6 @@ struct ConcurrentContextState {
   bool Concurrent = false;
   /// Counts concurrent phases: per-thread caches of a phase start empty.
   unsigned Epoch = 0;
-  /// Changes of names and instruction metadata while concurrent: their
-  /// readers do not take the lock, so these must not happen.
-  std::atomic<uint64_t> UnguardedReaderWrites{0};
 };
 
 ConcurrentContextState &getConcurrentContextState(LLVMContext &C);
@@ -57,16 +54,6 @@ public:
   ~ConcurrentContextGuard() {
     if (Lock)
       Lock->unlock();
-  }
-};
-
-/// A guard around a change whose readers do not lock: counts it.
-class ConcurrentWriterGuard : public ConcurrentContextGuard {
-public:
-  explicit ConcurrentWriterGuard(ConcurrentContextState &S)
-      : ConcurrentContextGuard(S) {
-    if (S.Concurrent)
-      ++S.UnguardedReaderWrites;
   }
 };
 

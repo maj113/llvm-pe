@@ -123,11 +123,7 @@ void LLVMContext::setConcurrent(bool Concurrent) {
   if (Concurrent == pImpl->Concurrency.Concurrent)
     return;
   if (Concurrent) {
-    pImpl->Concurrency.UnguardedReaderWrites = 0;
     ++pImpl->Concurrency.Epoch;
-    // Names that code generation adds (helper functions) must not grow the
-    // table under readers, which do not lock.
-    pImpl->ValueNames.reserve(pImpl->ValueNames.size() + 4096);
     ++ConcurrentContextCount;
   } else {
     --ConcurrentContextCount;
@@ -135,24 +131,6 @@ void LLVMContext::setConcurrent(bool Concurrent) {
   pImpl->Concurrency.Concurrent = Concurrent;
   if (!Concurrent)
     pImpl->ThreadConstantCaches.clear();
-}
-
-bool LLVMContext::isConcurrent() const { return pImpl->Concurrency.Concurrent; }
-
-uint64_t LLVMContext::getConcurrentUnguardedWrites() const {
-  return pImpl->Concurrency.UnguardedReaderWrites;
-}
-
-LLVMContext::ConcurrentScope::ConcurrentScope(LLVMContext &C) {
-  if (C.pImpl->Concurrency.Concurrent) {
-    C.pImpl->Concurrency.Lock.lock();
-    Locked = &C;
-  }
-}
-
-LLVMContext::ConcurrentScope::~ConcurrentScope() {
-  if (Locked)
-    Locked->pImpl->Concurrency.Lock.unlock();
 }
 
 ConcurrentContextState &llvm::getConcurrentContextState(LLVMContext &C) {
@@ -301,6 +279,7 @@ LLVMContext::getDiagnosticMessagePrefix(DiagnosticSeverity Severity) {
 }
 
 void LLVMContext::diagnose(const DiagnosticInfo &DI) {
+  ConcurrentContextGuard Guard(pImpl->Concurrency);
   if (auto *OptDiagBase = dyn_cast<DiagnosticInfoOptimizationBase>(&DI))
     if (LLVMRemarkStreamer *RS = getLLVMRemarkStreamer())
       RS->emit(*OptDiagBase);

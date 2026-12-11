@@ -27,7 +27,6 @@
 #include "llvm/CodeGen/MachineBlockHashInfo.h"
 #include "llvm/CodeGen/MachineFunctionPass.h"
 #include "llvm/CodeGen/MachinePassRegistry.h"
-#include "llvm/CodeGen/ParallelMachineCodeGen.h"
 #include "llvm/CodeGen/Passes.h"
 #include "llvm/CodeGen/RegAllocRegistry.h"
 #include "llvm/IR/IRPrintingPasses.h"
@@ -447,12 +446,14 @@ TargetPassConfig::TargetPassConfig(TargetMachine &TM, PassManagerBase &PM)
   initializeBasicAAWrapperPassPass(PR);
   initializeAAResultsWrapperPassPass(PR);
 
-  if (Opts.enable_ipra != BoolOrDefault::Default) {
-    TM.Options.EnableIPRA = Opts.enable_ipra == BoolOrDefault::True;
-  } else {
-    // If not explicitly specified, use target default.
-    TM.Options.EnableIPRA |= TM.useIPRA();
-  }
+  // llvm-pe: written only when it changes: the worker pipelines of parallel
+  // machine code generation are built while other threads read it.
+  bool EnableIPRA = Opts.enable_ipra != BoolOrDefault::Default
+                        ? Opts.enable_ipra == BoolOrDefault::True
+                        // If not explicitly specified, use target default.
+                        : TM.Options.EnableIPRA || TM.useIPRA();
+  if (TM.Options.EnableIPRA != EnableIPRA)
+    TM.Options.EnableIPRA = EnableIPRA;
 
   if (TM.Options.EnableIPRA)
     setRequiresCodeGenSCCOrder();
@@ -833,43 +834,12 @@ void TargetPassConfig::addCodeGenPrepare() {
     addPass(createCodeGenPrepareLegacyPass());
 }
 
-void TargetPassConfig::setParallelMachineCodeGen(
-    std::shared_ptr<pcg::Pipeline> P) {
-  Role = PCGRole::Main;
-  PCG = std::move(P);
-}
-
 bool TargetPassConfig::addsMachineOutliner() const {
   return TM->Options.EnableMachineOutliner &&
          getOptLevel() != CodeGenOptLevel::None &&
          EnableMachineOutliner != RunOutliner::NeverOutline &&
          (EnableMachineOutliner != RunOutliner::TargetDefault ||
           TM->supportsDefaultOutlining());
-}
-
-/// llvm-pe: the parallel range runs from here (in call graph order with
-/// IPRA) to the last pass before the machine outliner. Without the outliner
-/// the serial pipeline would print the functions in that same order, which
-/// the main pipeline's module-order printer would not keep: serial then.
-void TargetPassConfig::beginPCGRange() {
-  if (Role == PCGRole::Main) {
-    if (!addsMachineOutliner()) {
-      Role = PCGRole::Serial;
-      PCG.reset();
-      return;
-    }
-    addPass(pcg::createRecordOrderPass(PCG));
-  }
-  if (Role != PCGRole::Serial)
-    InPCGRange = true;
-}
-
-void TargetPassConfig::endPCGRange() {
-  if (!InPCGRange)
-    return;
-  InPCGRange = false;
-  if (Role == PCGRole::Main)
-    addPass(pcg::createRunPass(PCG));
 }
 
 /// Add common passes that perform LLVM IR to IR transforms in preparation for

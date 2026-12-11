@@ -296,7 +296,7 @@ ValueName *Value::getValueName() const {
 
 void Value::setValueName(ValueName *VN) {
   LLVMContext &Ctx = getContext();
-  ConcurrentWriterGuard Guard(Ctx.pImpl->Concurrency);
+  assert(!Ctx.pImpl->Concurrency.Concurrent && "changed while concurrent");
 
   assert(HasName == Ctx.pImpl->ValueNames.count(this) &&
          "HasName bit out of sync!");

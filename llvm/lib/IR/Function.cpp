@@ -11,7 +11,6 @@
 //===----------------------------------------------------------------------===//
 
 #include "llvm/IR/Function.h"
-#include "ConcurrentContext.h"
 #include "IROptions.h"
 #include "SymbolTableListTraitsImpl.h"
 #include "llvm/ADT/ArrayRef.h"
@@ -501,8 +500,6 @@ Function::Function(FunctionType *Ty, LinkageTypes Linkage, unsigned AddrSpace,
     setValueSubclassData(1);   // Set the "has lazy arguments" bit.
 
   if (ParentModule) {
-    // llvm-pe: Module::getNamedValue locks too.
-    ConcurrentContextGuard Guard(getConcurrentContextState(getContext()));
     ParentModule->getFunctionList().push_back(this);
   }
 

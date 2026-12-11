@@ -11,7 +11,6 @@
 //===----------------------------------------------------------------------===//
 
 #include "llvm/IR/Module.h"
-#include "ConcurrentContext.h"
 #include "SymbolTableListTraitsImpl.h"
 #include "llvm/ADT/SmallString.h"
 #include "llvm/ADT/SmallVector.h"
@@ -176,8 +175,6 @@ Module::createRNG(const StringRef Name) const {
 /// the specified name, of arbitrary type.  This method returns null
 /// if a global with the specified name is not found.
 GlobalValue *Module::getNamedValue(StringRef Name) const {
-  // llvm-pe: code generation may add functions on another thread.
-  ConcurrentContextGuard Guard(getConcurrentContextState(getContext()));
   return cast_or_null<GlobalValue>(getValueSymbolTable().lookup(Name));
 }
 

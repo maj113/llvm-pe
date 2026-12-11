@@ -20,6 +20,7 @@
 #ifndef LLVM_CODEGEN_PARALLELMACHINECODEGEN_H
 #define LLVM_CODEGEN_PARALLELMACHINECODEGEN_H
 
+#include "llvm/ADT/STLFunctionalExtras.h"
 #include "llvm/ADT/StringRef.h"
 #include "llvm/Support/Compiler.h"
 #include <functional>
@@ -29,11 +30,8 @@
 namespace llvm {
 
 class Function;
-class FunctionPass;
-class MachineModuleInfo;
 class Module;
-class ModulePass;
-class PhysicalRegisterUsageInfo;
+class Pass;
 class TargetOptions;
 
 namespace legacy {
@@ -43,9 +41,11 @@ class FunctionPassManager;
 namespace pcg {
 
 /// Builds one thread's copy of the parallel part of the pipeline: its own pass
-/// instances, sharing the module's MachineModuleInfo and IPRA register masks.
+/// instances, sharing the analyses of the main pipeline's run pass \p Main
+/// that keep state across functions (MachineModuleInfo, IPRA register masks,
+/// assumption caches) and configured with its library info.
 using WorkerFactory = std::function<std::unique_ptr<legacy::FunctionPassManager>(
-    Module &, MachineModuleInfo &, PhysicalRegisterUsageInfo &)>;
+    Module &, Pass &Main)>;
 
 /// The parallel part of one code generation pipeline.
 struct Pipeline {
@@ -63,13 +63,6 @@ LLVM_ABI unsigned requestedThreads(const TargetOptions &Options);
 /// Whether -machine-codegen-profile asks for the per-function profile, which
 /// runs the parallel pipeline on one thread.
 LLVM_ABI bool profileRequested();
-
-/// The pass that takes the place of the parallel part in the serial pipeline's
-/// call graph order and records that order.
-LLVM_ABI FunctionPass *createRecordOrderPass(std::shared_ptr<Pipeline> P);
-
-/// The module pass that runs the parallel part on all recorded functions.
-LLVM_ABI ModulePass *createRunPass(std::shared_ptr<Pipeline> P);
 
 /// Whether machine passes run on several threads now.
 LLVM_ABI bool isConcurrent();
@@ -90,12 +83,18 @@ LLVM_ABI void addCodeGenFnAttr(Function &F, StringRef Kind);
 /// function that this thread compiles would see it in the serial pipeline.
 LLVM_ABI bool hasCodeGenFnAttr(const Function &F, StringRef Kind);
 
-/// Notes that the function this thread compiles uses \p Helper, a function
-/// that code generation creates on its first use (AArch64's homogeneous
-/// prolog/epilog helpers). After the parallel part the helpers move to the end
-/// of the module in the order in which the serial pipeline creates them, the
-/// order of their first uses.
-LLVM_ABI void noteCreatedOnUse(Function &Helper);
+/// The function named \p Name that code generation creates on its first use
+/// (AArch64's homogeneous prolog/epilog helpers): \p Create makes its IR
+/// function under a given name, \p Define its machine function. Outside the
+/// parallel part: the module's function of that name, else created and defined
+/// at once. In the parallel part the module's names do not change: the
+/// function is created without a name, and when all functions are compiled it
+/// gets its name, moves to the end of the module and is defined, in the order
+/// in which the serial pipeline creates such functions (their first uses).
+LLVM_ABI Function *
+getOrCreateOnFirstUse(Module &M, StringRef Name,
+                      function_ref<Function *(Module &, StringRef)> Create,
+                      std::function<void(Function &)> Define);
 
 } // end namespace pcg
 } // end namespace llvm

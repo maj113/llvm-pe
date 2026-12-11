@@ -13,8 +13,7 @@
 // only records that order (the record pass), and the run pass compiles the
 // functions on worker threads, each with its own copy of those passes:
 //
-// - MachineFunctions are created up front in that order: their numbers are
-//   the serial ones.
+// - MachineFunctions are created up front in that order.
 // - A function reads another function's code generation results (its IPRA
 //   register mask, X86's vex-only attribute) through isCompiledBefore, which
 //   hides the results of functions that the serial order compiles later and
@@ -25,10 +24,15 @@
 //   compiles the function it reads on the reading thread when no thread has
 //   started it, else waits for it. Waits only go to earlier functions, so the
 //   lowest waiting function always progresses: no deadlock.
-// - The LLVMContext, the MCContext and the MachineModuleInfo serialize their
-//   shared tables while the workers run (setConcurrent).
-// - The target machine's subtargets are created up front; workers only read
-//   its cache.
+// - Shared state is read-only while the threads run (filled before them: the
+//   subtargets, their register alias lists and intrinsic support, the
+//   MachineFunctions, the assumption caches, the IPRA mask slots; the module's
+//   names and function list), belongs to one function (its IR, machine
+//   function, mask slot and assumption cache), or is locked (the LLVMContext's
+//   uniquing tables and value handles, the MCContext).
+// - The worker pipelines use the main pipeline's MachineModuleInfo, IPRA masks
+//   and assumption caches, and a copy of its library info: they see what the
+//   serial pipeline sees.
 //
 //===----------------------------------------------------------------------===//
 
@@ -37,14 +41,19 @@
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/ADT/SmallVector.h"
+#include "llvm/ADT/StringMap.h"
+#include "llvm/Analysis/AssumptionCache.h"
 #include "llvm/Analysis/TargetLibraryInfo.h"
 #include "llvm/CodeGen/MachineModuleInfo.h"
 #include "llvm/CodeGen/RegisterUsageInfo.h"
+#include "llvm/CodeGen/TargetPassConfig.h"
 #include "llvm/CodeGen/TargetRegisterInfo.h"
 #include "llvm/CodeGen/TargetSubtargetInfo.h"
+#include "llvm/IR/DiagnosticHandler.h"
 #include "llvm/IR/Function.h"
 #include "llvm/IR/GlobalAlias.h"
 #include "llvm/IR/Instructions.h"
+#include "llvm/IR/IntrinsicInst.h"
 #include "llvm/IR/LLVMContext.h"
 #include "llvm/IR/LegacyPassManager.h"
 #include "llvm/IR/Module.h"
@@ -126,14 +135,25 @@ struct Phase {
   /// Attributes that each function's compilation added, by index; written by
   /// that function's thread before it is Compiled.
   std::vector<SmallVector<std::string, 1>> Attrs;
-  /// Functions created on first use that each function used, in order;
-  /// written by that function's thread.
-  std::vector<SmallVector<Function *, 2>> Helpers;
+  /// Functions created on first use: the name each gets and what defines its
+  /// machine function after the parallel part, by creation; the ones each
+  /// function used, in order (written by that function's thread).
+  struct CreatedOnUse {
+    Function *F;
+    std::string Name;
+    std::function<void(Function &)> Define;
+  };
+  std::vector<CreatedOnUse> Created;
+  StringMap<unsigned> CreatedByName;
+  std::vector<SmallVector<unsigned, 2>> Uses;
+  /// Guards the module's function list and the pipelines being built.
+  std::mutex ModuleMutex;
   /// With the profile: the earlier functions each function read, and when it
   /// first read one (seconds after its start; -1: never).
   std::vector<SmallVector<unsigned, 4>> Reads;
   std::vector<double> FirstRead;
   bool Profile = false;
+  bool Concurrent = false;
 
   void pushReady(unsigned I) {
     {
@@ -175,8 +195,9 @@ struct Phase {
   }
 };
 
-Phase *Active = nullptr;
-bool Concurrent = false;
+/// The phase whose functions this thread compiles (the main thread's and the
+/// workers'); other code generation in the process does not see it.
+thread_local Phase *Active = nullptr;
 /// The function this thread compiles, when it started, the worker the thread
 /// is, and how deep it compiles functions that another function read.
 thread_local unsigned CurIdx = ~0u;
@@ -223,6 +244,8 @@ public:
     AU.addPreserved<MachineModuleInfoWrapperPass>();
     AU.addRequired<PhysicalRegisterUsageInfoWrapperLegacy>();
     AU.addPreserved<PhysicalRegisterUsageInfoWrapperLegacy>();
+    AU.addRequired<AssumptionCacheTracker>();
+    AU.addRequired<TargetLibraryInfoWrapperPass>();
   }
 
   bool runOnModule(Module &M) override;
@@ -233,15 +256,38 @@ public:
 char RecordOrderPass::ID = 0;
 char RunPass::ID = 0;
 
-FunctionPass *pcg::createRecordOrderPass(std::shared_ptr<Pipeline> P) {
-  return new RecordOrderPass(std::move(P));
+void TargetPassConfig::setParallelMachineCodeGen(
+    std::shared_ptr<pcg::Pipeline> P) {
+  Role = PCGRole::Main;
+  PCG = std::move(P);
 }
 
-ModulePass *pcg::createRunPass(std::shared_ptr<Pipeline> P) {
-  return new RunPass(std::move(P));
+/// The parallel range runs from here (in call graph order with IPRA) to the
+/// last pass before the machine outliner. Without the outliner the serial
+/// pipeline would print the functions in that same order, which the main
+/// pipeline's module-order printer would not keep: serial then.
+void TargetPassConfig::beginPCGRange() {
+  if (Role == PCGRole::Main) {
+    if (!addsMachineOutliner()) {
+      Role = PCGRole::Serial;
+      PCG.reset();
+      return;
+    }
+    addPass(new RecordOrderPass(PCG));
+  }
+  if (Role != PCGRole::Serial)
+    InPCGRange = true;
 }
 
-bool pcg::isConcurrent() { return Concurrent; }
+void TargetPassConfig::endPCGRange() {
+  if (!InPCGRange)
+    return;
+  InPCGRange = false;
+  if (Role == PCGRole::Main)
+    addPass(new RunPass(PCG));
+}
+
+bool pcg::isConcurrent() { return Active && Active->Concurrent; }
 
 bool pcg::isCompiledBefore(const Function &Callee) {
   Phase *Ph = Active;
@@ -312,16 +358,37 @@ bool pcg::hasCodeGenFnAttr(const Function &F, StringRef Kind) {
   return F.hasFnAttribute(Kind);
 }
 
-void pcg::noteCreatedOnUse(Function &Helper) {
+Function *
+pcg::getOrCreateOnFirstUse(Module &M, StringRef Name,
+                           function_ref<Function *(Module &, StringRef)> Create,
+                           std::function<void(Function &)> Define) {
+  // The module's names do not change in the parallel part: reading them is
+  // safe there.
+  Function *F = M.getFunction(Name);
   Phase *Ph = Active;
-  if (Ph && CurIdx != ~0u)
-    Ph->Helpers[CurIdx].push_back(&Helper);
+  if (F || !Ph || CurIdx == ~0u) {
+    if (!F) {
+      F = Create(M, Name);
+      Define(*F);
+    }
+    return F;
+  }
+  std::lock_guard<std::mutex> Lock(Ph->ModuleMutex);
+  auto [It, New] = Ph->CreatedByName.try_emplace(Name, Ph->Created.size());
+  if (New)
+    Ph->Created.push_back({Create(M, ""), Name.str(), std::move(Define)});
+  Ph->Uses[CurIdx].push_back(It->second);
+  return Ph->Created[It->second].F;
 }
 
 /// Why the module cannot run on several threads, or null. These features
 /// change the IR or module-level code generation state inside the parallel
 /// part.
 static const char *serialReason(const Module &M) {
+  // Remarks come out in the order in which functions are compiled.
+  const LLVMContext &C = M.getContext();
+  if (C.getLLVMRemarkStreamer() || C.getDiagHandlerPtr()->isAnyRemarkEnabled())
+    return "optimization remarks";
   for (const Function &F : M) {
     if (F.isDeclaration())
       continue;
@@ -401,6 +468,8 @@ bool RunPass::runOnModule(Module &M) {
   const TargetMachine &TM = MMI.getTarget();
   std::vector<Function *> &Order = P->Order;
   unsigned N = Order.size();
+  if (!N)
+    return false;
 
   Phase Ph;
   Ph.N = N;
@@ -418,7 +487,7 @@ bool RunPass::runOnModule(Module &M) {
     Ph.State[I].store(Pending, std::memory_order_relaxed);
   Ph.Users.resize(N);
   Ph.Attrs.resize(N);
-  Ph.Helpers.resize(N);
+  Ph.Uses.resize(N);
   if (Ph.Profile) {
     Ph.Reads.resize(N);
     Ph.FirstRead.assign(N, -1.0);
@@ -434,9 +503,27 @@ bool RunPass::runOnModule(Module &M) {
   for (Function *F : Order)
     if (!F->hasAvailableExternallyLinkage())
       MMI.getOrCreateMachineFunction(*F);
+  // Each function's IPRA mask slot: a function stores only its own mask, and
+  // the map does not change while the threads run.
+  PRUI.setTargetMachine(TM);
+  for (Function *F : Order)
+    PRUI.storeUpdateRegUsageInfo(*F, {});
+  // The assumption caches that instruction selection asks for, which the
+  // worker pipelines share. Scanning a function's assumptions adds value
+  // handles to the values they name, which other functions may share: the
+  // functions with assumptions are scanned now.
+  AssumptionCacheTracker &ACT = getAnalysis<AssumptionCacheTracker>();
+  for (Function *F : Order)
+    ACT.getAssumptionCache(*F);
+  if (Function *Assume =
+          Intrinsic::getDeclarationIfExists(&M, Intrinsic::assume))
+    for (User *U : Assume->users())
+      if (auto *CI = dyn_cast<CallInst>(U))
+        (void)ACT.getAssumptionCache(*CI->getFunction()).assumptions();
   // Fill the lazily computed caches of objects that every thread reads: the
-  // target machine's subtargets, their registers' alias lists, the formal
-  // arguments and library function kinds of every function (callees too).
+  // target machine's subtargets, their registers' alias lists and intrinsic
+  // support, the formal arguments and library function kinds of every
+  // function (callees too).
   SmallPtrSet<const TargetSubtargetInfo *, 4> Subtargets;
   TargetLibraryInfoImpl TLII(TM.getTargetTriple());
   for (Function &F : M) {
@@ -444,22 +531,25 @@ bool RunPass::runOnModule(Module &M) {
     (void)F.arg_begin();
     (void)TLII.getLibFunc(F);
   }
-  for (const TargetSubtargetInfo *ST : Subtargets)
+  for (const TargetSubtargetInfo *ST : Subtargets) {
     ST->getRegisterInfo()->precomputeAliasCaches();
+    for (Function &F : M)
+      if (F.isIntrinsic())
+        (void)ST->isIntrinsicSupported(F.getIntrinsicID());
+  }
   TM.getMCRegisterInfo().precomputeAliasCaches();
 
   // Each thread's pipelines: one per depth of compiling a function that
   // another one read.
   std::vector<SmallVector<std::unique_ptr<legacy::FunctionPassManager>, 1>>
       Workers(Threads);
-  std::mutex FactoryMutex;
   auto PipelineAt = [&](unsigned W,
                         unsigned Depth) -> legacy::FunctionPassManager & {
     auto &Stack = Workers[W];
     if (Depth >= Stack.size()) {
-      std::lock_guard<std::mutex> Lock(FactoryMutex);
+      std::lock_guard<std::mutex> Lock(Ph.ModuleMutex);
       while (Stack.size() <= Depth) {
-        Stack.push_back(P->Factory(M, MMI, PRUI));
+        Stack.push_back(P->Factory(M, *this));
         Stack.back()->doInitialization();
       }
     }
@@ -485,21 +575,22 @@ bool RunPass::runOnModule(Module &M) {
     Ph.finish(I);
   };
   auto Work = [&](unsigned W) {
+    Active = &Ph;
     CurWorker = W;
     for (unsigned I; (I = Ph.next()) != ~0u;) {
       uint8_t Expected = Pending;
       if (Ph.State[I].compare_exchange_strong(Expected, Running))
         Ph.Compile(I);
     }
+    Active = nullptr;
   };
 
-  Concurrent = Threads > 1;
-  if (Concurrent) {
+  Ph.Concurrent = Threads > 1;
+  if (Ph.Concurrent) {
     M.getContext().setConcurrent(true);
     MMI.setConcurrent(true);
     MMI.getContext().setConcurrent(true);
   }
-  Active = &Ph;
   if (Threads == 1) {
     Work(0);
   } else {
@@ -510,12 +601,10 @@ bool RunPass::runOnModule(Module &M) {
     for (llvm::thread &T : Pool)
       T.join();
   }
-  Active = nullptr;
-  if (Concurrent) {
+  if (Ph.Concurrent) {
     M.getContext().setConcurrent(false);
     MMI.setConcurrent(false);
     MMI.getContext().setConcurrent(false);
-    Concurrent = false;
   }
   Clock::time_point Compiled = Clock::now();
 
@@ -529,14 +618,18 @@ bool RunPass::runOnModule(Module &M) {
   for (unsigned I = 0; I != N; ++I)
     for (const std::string &Kind : Ph.Attrs[I])
       Order[I]->addFnAttr(Kind);
-  // The helpers were appended to the module as threads created them; the
-  // serial pipeline appends each at its first use.
-  SmallPtrSet<Function *, 32> Placed;
+  // The serial pipeline creates (names, appends and defines) each function
+  // created on first use at its first use.
+  std::vector<bool> Placed(Ph.Created.size());
   for (unsigned I = 0; I != N; ++I)
-    for (Function *H : Ph.Helpers[I])
-      if (Placed.insert(H).second) {
-        H->removeFromParent();
-        M.getFunctionList().push_back(H);
+    for (unsigned C : Ph.Uses[I])
+      if (!Placed[C]) {
+        Placed[C] = true;
+        Phase::CreatedOnUse &H = Ph.Created[C];
+        H.F->removeFromParent();
+        M.getFunctionList().push_back(H.F);
+        H.F->setName(H.Name);
+        H.Define(*H.F);
       }
   Clock::time_point End = Clock::now();
 
@@ -565,7 +658,7 @@ bool RunPass::runOnModule(Module &M) {
            << format(", %u predicted reads, prepare %.3f s, compile %.3f s "
                      "(busy %.3f s, %llu waits %.3f s, %llu compiled on "
                      "reading, %u pipelines), finish %.3f s; MC context calls "
-                     "%llu, unlocked-reader IR writes %llu\n",
+                     "%llu, created on use %zu\n",
                      Predicted, seconds(Ready - Start),
                      seconds(Compiled - Ready), Busy,
                      (unsigned long long)Ph.Waits.load(),
@@ -573,8 +666,7 @@ bool RunPass::runOnModule(Module &M) {
                      (unsigned long long)Ph.Nested.load(), Pipelines,
                      seconds(End - Compiled),
                      (unsigned long long)MMI.getContext().getConcurrentUses(),
-                     (unsigned long long)
-                         M.getContext().getConcurrentUnguardedWrites());
+                     Ph.Created.size());
   }
   return true;
 }

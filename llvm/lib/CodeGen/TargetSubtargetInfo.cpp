@@ -11,9 +11,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "llvm/CodeGen/TargetSubtargetInfo.h"
-#include "llvm/CodeGen/ParallelMachineCodeGen.h"
 #include "llvm/IR/Intrinsics.h"
-#include <mutex>
 
 using namespace llvm;
 
@@ -36,12 +34,6 @@ bool TargetSubtargetInfo::isIntrinsicSupported(unsigned IntrinsicID) const {
   if (RequiredFeatures.empty())
     return true;
 
-  // llvm-pe: subtargets are shared by the threads of parallel machine code
-  // generation.
-  static std::mutex CacheLock;
-  std::unique_lock<std::mutex> Lock(CacheLock, std::defer_lock);
-  if (pcg::isConcurrent())
-    Lock.lock();
   auto [It, Inserted] = IntrinsicSupportCache.try_emplace(IntrinsicID);
   if (Inserted)
     It->second = checkFeatureExpression(RequiredFeatures);

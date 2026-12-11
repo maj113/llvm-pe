@@ -37,12 +37,10 @@ INITIALIZE_PASS(PhysicalRegisterUsageInfoWrapperLegacy, "reg-usage-info",
 char PhysicalRegisterUsageInfoWrapperLegacy::ID = 0;
 
 void PhysicalRegisterUsageInfo::setTargetMachine(const TargetMachine &TM) {
-  if (pcg::isConcurrent()) {
-    std::lock_guard<std::mutex> Guard(Lock);
+  // llvm-pe: the collector sets it on every function, on several threads with
+  // parallel machine code generation (which sets it first).
+  if (this->TM != &TM)
     this->TM = &TM;
-    return;
-  }
-  this->TM = &TM;
 }
 
 bool PhysicalRegisterUsageInfo::doInitialization(Module &M) {
@@ -60,23 +58,16 @@ bool PhysicalRegisterUsageInfo::doFinalization(Module &M) {
 
 void PhysicalRegisterUsageInfo::storeUpdateRegUsageInfo(
     const Function &FP, ArrayRef<uint32_t> RegMask) {
-  if (pcg::isConcurrent()) {
-    std::lock_guard<std::mutex> Guard(Lock);
-    RegMasks[&FP] = RegMask;
-    return;
-  }
   RegMasks[&FP] = RegMask;
 }
 
 ArrayRef<uint32_t>
 PhysicalRegisterUsageInfo::getRegUsageInfo(const Function &FP) {
   // llvm-pe: with parallel machine code generation, a mask exists for the
-  // caller only if the serial order compiles FP first.
+  // caller only if the serial order compiles FP first. Each function has its
+  // slot then, which only its own thread writes.
   if (!pcg::isCompiledBefore(FP))
     return ArrayRef<uint32_t>();
-  std::unique_lock<std::mutex> Guard(Lock, std::defer_lock);
-  if (pcg::isConcurrent())
-    Guard.lock();
   auto It = RegMasks.find(&FP);
   if (It != RegMasks.end())
     return ArrayRef<uint32_t>(It->second);
@@ -98,6 +89,8 @@ void PhysicalRegisterUsageInfo::print(raw_ostream &OS, const Module *M) const {
       });
 
   for (const FuncPtrRegMaskPair *FPRMPair : FPRMPairVector) {
+    if (FPRMPair->second.empty()) // llvm-pe: a slot without a mask.
+      continue;
     OS << FPRMPair->first->getName() << " "
        << "Clobbered Registers: ";
     const TargetRegisterInfo *TRI
