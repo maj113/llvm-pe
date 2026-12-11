@@ -37,6 +37,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "llvm/CodeGen/ParallelMachineCodeGen.h"
+#include "CodeGenOptions.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallPtrSet.h"
@@ -44,6 +45,8 @@
 #include "llvm/ADT/StringMap.h"
 #include "llvm/Analysis/AssumptionCache.h"
 #include "llvm/Analysis/TargetLibraryInfo.h"
+#include "llvm/CodeGen/GlobalISel/CallLowering.h"
+#include "llvm/CodeGen/MachineFunction.h"
 #include "llvm/CodeGen/MachineModuleInfo.h"
 #include "llvm/CodeGen/RegisterUsageInfo.h"
 #include "llvm/CodeGen/TargetPassConfig.h"
@@ -57,10 +60,13 @@
 #include "llvm/IR/LLVMContext.h"
 #include "llvm/IR/LegacyPassManager.h"
 #include "llvm/IR/Module.h"
+#include "llvm/IR/PassTimingInfo.h"
+#include "llvm/IR/PrintPasses.h"
 #include "llvm/IR/RuntimeLibcalls.h"
 #include "llvm/MC/MCContext.h"
 #include "llvm/Pass.h"
 #include "llvm/Support/CommandLine.h"
+#include "llvm/Support/Debug.h"
 #include "llvm/Support/FileSystem.h"
 #include "llvm/Support/Format.h"
 #include "llvm/Support/raw_ostream.h"
@@ -263,12 +269,16 @@ void TargetPassConfig::setParallelMachineCodeGen(
 }
 
 /// The parallel range runs from here (in call graph order with IPRA) to the
-/// last pass before the machine outliner. Without the outliner the serial
-/// pipeline would print the functions in that same order, which the main
-/// pipeline's module-order printer would not keep: serial then.
+/// last pass before the machine outliner. Serial instead when its passes'
+/// output is observed in their order: without the outliner the serial pipeline
+/// prints the functions in call graph order, which the main pipeline's
+/// module-order printer would not keep; IR/MIR printing, debug output and
+/// pass timing come out per pass as functions are compiled.
 void TargetPassConfig::beginPCGRange() {
   if (Role == PCGRole::Main) {
-    if (!addsMachineOutliner()) {
+    if (!addsMachineOutliner() || Opts.print_after_isel ||
+        shouldPrintBeforeSomePass() || shouldPrintAfterSomePass() ||
+        TimePassesIsEnabled || DebugFlag) {
       Role = PCGRole::Serial;
       PCG.reset();
       return;
@@ -384,7 +394,8 @@ pcg::getOrCreateOnFirstUse(Module &M, StringRef Name,
 /// Why the module cannot run on several threads, or null. These features
 /// change the IR or module-level code generation state inside the parallel
 /// part.
-static const char *serialReason(const Module &M) {
+static const char *serialReason(const Module &M, const MachineModuleInfo &MMI,
+                                ArrayRef<Function *> Order) {
   // Remarks come out in the order in which functions are compiled.
   const LLVMContext &C = M.getContext();
   if (C.getLLVMRemarkStreamer() || C.getDiagHandlerPtr()->isAnyRemarkEnabled())
@@ -403,6 +414,14 @@ static const char *serialReason(const Module &M) {
       if (isa<CallBrInst>(BB.getTerminator()))
         return "callbr";
   }
+  // GlobalISel's selector, legalizer and register bank caches belong to the
+  // subtarget, which the threads share.
+  if (MMI.getTarget().Options.EnableGlobalISel)
+    for (const Function *F : Order)
+      if (const MachineFunction *MF = MMI.getMachineFunction(*F))
+        if (const CallLowering *CL = MF->getSubtarget().getCallLowering())
+          if (!CL->fallBackToDAGISel(*MF))
+            return "GlobalISel";
   return nullptr;
 }
 
@@ -474,7 +493,13 @@ bool RunPass::runOnModule(Module &M) {
   Phase Ph;
   Ph.N = N;
   Ph.Profile = pcg::profileRequested();
-  const char *Reason = serialReason(M);
+
+  // The serial pipeline creates each MachineFunction when its first machine
+  // pass runs, in this order.
+  for (Function *F : Order)
+    if (!F->hasAvailableExternallyLinkage())
+      MMI.getOrCreateMachineFunction(*F);
+  const char *Reason = serialReason(M, MMI, Order);
   unsigned Threads = Ph.Profile || Reason ? 1 : std::max(1u, P->Threads);
   Threads = std::min(Threads, std::max(N, 1u));
 
@@ -498,11 +523,6 @@ bool RunPass::runOnModule(Module &M) {
       Ph.Ready.push_back(I);
   std::make_heap(Ph.Ready.begin(), Ph.Ready.end(), std::greater<unsigned>());
 
-  // The serial pipeline creates each MachineFunction when its first machine
-  // pass runs, in this order.
-  for (Function *F : Order)
-    if (!F->hasAvailableExternallyLinkage())
-      MMI.getOrCreateMachineFunction(*F);
   // Each function's IPRA mask slot: a function stores only its own mask, and
   // the map does not change while the threads run.
   PRUI.setTargetMachine(TM);
