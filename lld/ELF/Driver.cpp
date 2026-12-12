@@ -1503,6 +1503,7 @@ static void readConfigs(Ctx &ctx, opt::InputArgList &args) {
     ErrAlways(ctx) << "invalid codegen optimization level for LTO: " << ltoCgo;
   ctx.arg.ltoObjPath = args.getLastArgValue(OPT_lto_obj_path_eq);
   ctx.arg.ltoPartitions = args::getInteger(args, OPT_lto_partitions, 1);
+  ctx.arg.ltoCGThreads = args::getInteger(args, OPT_lto_cg_threads, 1);
   ctx.arg.ltoSampleProfile = args.getLastArgValue(OPT_lto_sample_profile);
   ctx.arg.ltoBBAddrMap =
       args.hasFlag(OPT_lto_basic_block_address_map,
@@ -1907,6 +1908,8 @@ static void readConfigs(Ctx &ctx, opt::InputArgList &args) {
 
   if (ctx.arg.ltoPartitions == 0)
     ErrAlways(ctx) << "--lto-partitions: number of threads must be > 0";
+  if (ctx.arg.ltoCGThreads == 0)
+    ErrAlways(ctx) << "--lto-cg-threads: number of threads must be > 0";
   if (!get_threadpool_strategy(ctx.arg.thinLTOJobs))
     ErrAlways(ctx) << "--thinlto-jobs: invalid job count: "
                    << ctx.arg.thinLTOJobs;

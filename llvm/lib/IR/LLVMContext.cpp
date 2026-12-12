@@ -117,6 +117,28 @@ unsigned LLVMContext::generateMachineFunctionNum(Function &F) {
   return pImpl->MachineFunctionNums[M]++;
 }
 
+std::atomic<unsigned> llvm::ConcurrentContextCount{0};
+
+void LLVMContext::setConcurrent(
+    bool Concurrent, std::function<void(const DiagnosticInfo &)> DiagnosticSink) {
+  pImpl->Concurrency.DiagnosticSink = std::move(DiagnosticSink);
+  if (Concurrent == pImpl->Concurrency.Concurrent)
+    return;
+  if (Concurrent) {
+    ++pImpl->Concurrency.Epoch;
+    ++ConcurrentContextCount;
+  } else {
+    --ConcurrentContextCount;
+  }
+  pImpl->Concurrency.Concurrent = Concurrent;
+  if (!Concurrent)
+    pImpl->ThreadConstantCaches.clear();
+}
+
+ConcurrentContextState &llvm::getConcurrentContextState(LLVMContext &C) {
+  return C.pImpl->Concurrency;
+}
+
 //===----------------------------------------------------------------------===//
 // Recoverable Backend Errors
 //===----------------------------------------------------------------------===//
@@ -259,6 +281,9 @@ LLVMContext::getDiagnosticMessagePrefix(DiagnosticSeverity Severity) {
 }
 
 void LLVMContext::diagnose(const DiagnosticInfo &DI) {
+  ConcurrentContextGuard Guard(pImpl->Concurrency);
+  if (pImpl->Concurrency.Concurrent && pImpl->Concurrency.DiagnosticSink)
+    return pImpl->Concurrency.DiagnosticSink(DI);
   if (auto *OptDiagBase = dyn_cast<DiagnosticInfoOptimizationBase>(&DI))
     if (LLVMRemarkStreamer *RS = getLLVMRemarkStreamer())
       RS->emit(*OptDiagBase);
@@ -288,6 +313,7 @@ void LLVMContext::diagnose(const DiagnosticInfo &DI) {
 
 /// Return a unique non-zero ID for the specified metadata kind.
 unsigned LLVMContext::getMDKindID(StringRef Name) const {
+  ConcurrentContextGuard Guard(pImpl->Concurrency);
   // If this is new, assign it its ID.
   return pImpl->CustomMDKindNames.insert(
                                      std::make_pair(

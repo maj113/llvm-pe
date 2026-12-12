@@ -60,6 +60,7 @@ static lto::Config createConfig(Ctx &ctx) {
   // LLD supports the new relocations and address-significance tables.
   c.Options = getTargetOptions(ctx.arg.libraryOptions);
   c.Options.EmitAddrsig = true;
+  c.Options.MachineCodeGenThreads = ctx.arg.ltoCGThreads;
   for (StringRef C : ctx.arg.mllvmOpts)
     c.MllvmArgs.emplace_back(C.str());
 

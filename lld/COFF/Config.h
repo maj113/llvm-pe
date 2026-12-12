@@ -191,6 +191,9 @@ struct Configuration {
   std::string thinLTOJobs;
   // Used for /opt:lldltopartitions=N
   unsigned ltoPartitions = 1;
+  // llvm-pe: /opt:lldltocgthreads=N, machine code generation of the merged
+  // module on N threads with the single-threaded output (1: off).
+  unsigned ltoCGThreads = 1;
 
   // Used for /lldltocache=path
   StringRef ltoCache;

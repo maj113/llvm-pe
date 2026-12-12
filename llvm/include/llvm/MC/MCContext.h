@@ -32,12 +32,14 @@
 #include "llvm/Support/StringSaver.h"
 #include "llvm/Support/raw_ostream.h"
 #include <algorithm>
+#include <atomic>
 #include <cassert>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <utility>
@@ -330,6 +332,44 @@ private:
 
   bool HadError = false;
 
+  /// llvm-pe: machine code generation runs on several threads
+  /// (llvm/CodeGen/ParallelMachineCodeGen.h): symbols, sections and
+  /// allocations take this lock, and are counted.
+  bool Concurrent = false;
+  mutable std::recursive_mutex ConcurrentLock;
+  mutable std::atomic<uint64_t> ConcurrentUses{0};
+  void *allocateConcurrent(unsigned Size, unsigned Align);
+
+public:
+  class ConcurrentGuard {
+    const MCContext *Locked = nullptr;
+
+  public:
+    explicit ConcurrentGuard(const MCContext &C) {
+      if (C.Concurrent) {
+        C.ConcurrentLock.lock();
+        ++C.ConcurrentUses;
+        Locked = &C;
+      }
+    }
+    ConcurrentGuard(const ConcurrentGuard &) = delete;
+    ConcurrentGuard &operator=(const ConcurrentGuard &) = delete;
+    ~ConcurrentGuard() {
+      if (Locked)
+        Locked->ConcurrentLock.unlock();
+    }
+  };
+
+  /// llvm-pe: see Concurrent. Returns the number of guarded calls while
+  /// concurrent since the last setConcurrent(true).
+  void setConcurrent(bool C) {
+    if (C)
+      ConcurrentUses = 0;
+    Concurrent = C;
+  }
+  uint64_t getConcurrentUses() const { return ConcurrentUses; }
+
+private:
   void reportCommon(SMLoc Loc,
                     std::function<void(SMDiagnostic &, const SourceMgr *)>);
 
@@ -828,6 +868,8 @@ public:
   void setSecureLogUsed(bool Value) { SecureLogUsed = Value; }
 
   void *allocate(unsigned Size, unsigned Align = 8) {
+    if (Concurrent)
+      return allocateConcurrent(Size, Align);
     return Allocator.Allocate(Size, Align);
   }
 
@@ -836,6 +878,7 @@ public:
   /// Allocates a copy of the given string on the allocator managed by this
   /// context and returns the result.
   StringRef allocateString(StringRef s) {
+    ConcurrentGuard Guard(*this);
     return StringSaver(Allocator).save(s);
   }
 

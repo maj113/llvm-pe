@@ -262,12 +262,20 @@ private:
   using finfo_map_type = DenseMap<const Function *, GCFunctionInfo *>;
   finfo_map_type FInfoMap;
 
+  /// llvm-pe: the GCModuleInfo whose strategies and function info this one
+  /// hands out.
+  GCModuleInfo *Main = nullptr;
+
 public:
   using iterator = SmallVector<std::unique_ptr<GCStrategy>, 1>::const_iterator;
 
   LLVM_ABI static char ID;
 
   LLVM_ABI GCModuleInfo();
+  /// llvm-pe: hands out the strategies and function info of \p Main, another
+  /// pass manager's (the worker pipelines of parallel machine code generation
+  /// use the main pipeline's).
+  LLVM_ABI explicit GCModuleInfo(GCModuleInfo &Main);
 
   /// clear - Resets the pass. Any pass, which uses GCModuleInfo, should
   /// call it in doFinalization().

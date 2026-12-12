@@ -282,6 +282,10 @@ public:
   /// If greater than 0, override TargetLoweringBase::PrefLoopAlignment.
   unsigned LoopAlignment = 0;
 
+  /// llvm-pe: run the machine passes up to the machine outliner on this many
+  /// threads, with the serial pipeline's output (below 2: serial).
+  unsigned MachineCodeGenThreads = 0;
+
   /// Which debugger to tune for.
   DebuggerKind DebuggerTuning = DebuggerKind::Default;
 
