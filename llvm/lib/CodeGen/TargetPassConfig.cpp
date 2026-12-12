@@ -863,7 +863,7 @@ void TargetPassConfig::addISelPrepare() {
 
   // All passes which modify the LLVM IR are now complete; run the verifier
   // to ensure that the IR is valid.
-  if (!DisableVerify)
+  if (!DisableVerify && Role == PCGRole::Serial) // llvm-pe: beginPCGRange
     addPass(createVerifierPass());
 }
 

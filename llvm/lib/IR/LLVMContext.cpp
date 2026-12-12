@@ -119,7 +119,9 @@ unsigned LLVMContext::generateMachineFunctionNum(Function &F) {
 
 std::atomic<unsigned> llvm::ConcurrentContextCount{0};
 
-void LLVMContext::setConcurrent(bool Concurrent) {
+void LLVMContext::setConcurrent(
+    bool Concurrent, std::function<void(const DiagnosticInfo &)> DiagnosticSink) {
+  pImpl->Concurrency.DiagnosticSink = std::move(DiagnosticSink);
   if (Concurrent == pImpl->Concurrency.Concurrent)
     return;
   if (Concurrent) {
@@ -280,6 +282,8 @@ LLVMContext::getDiagnosticMessagePrefix(DiagnosticSeverity Severity) {
 
 void LLVMContext::diagnose(const DiagnosticInfo &DI) {
   ConcurrentContextGuard Guard(pImpl->Concurrency);
+  if (pImpl->Concurrency.Concurrent && pImpl->Concurrency.DiagnosticSink)
+    return pImpl->Concurrency.DiagnosticSink(DI);
   if (auto *OptDiagBase = dyn_cast<DiagnosticInfoOptimizationBase>(&DI))
     if (LLVMRemarkStreamer *RS = getLLVMRemarkStreamer())
       RS->emit(*OptDiagBase);

@@ -179,8 +179,11 @@ public:
 
   /// llvm-pe: while set, several threads run machine code generation on a
   /// module of this context (llvm/CodeGen/ParallelMachineCodeGen.h): its
-  /// uniquing tables, value handles and diagnostics take a lock.
-  LLVM_ABI void setConcurrent(bool Concurrent);
+  /// uniquing tables and value handles take a lock, and \p DiagnosticSink
+  /// takes the diagnostics (under the lock) in place of the handler.
+  LLVM_ABI void
+  setConcurrent(bool Concurrent,
+                std::function<void(const DiagnosticInfo &)> DiagnosticSink = {});
 
   /// Defines the type of a yield callback.
   /// \see LLVMContext::setYieldCallback.

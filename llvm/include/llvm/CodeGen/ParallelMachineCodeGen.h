@@ -85,15 +85,16 @@ LLVM_ABI bool hasCodeGenFnAttr(const Function &F, StringRef Kind);
 
 /// The function named \p Name that code generation creates on its first use
 /// (AArch64's homogeneous prolog/epilog helpers): \p Create makes its IR
-/// function under a given name, \p Define its machine function. Outside the
-/// parallel part: the module's function of that name, else created and defined
-/// at once. In the parallel part the module's names do not change: the
-/// function is created without a name, and when all functions are compiled it
-/// gets its name, moves to the end of the module and is defined, in the order
-/// in which the serial pipeline creates such functions (their first uses).
+/// function under a given name in a given module (or none), \p Define its
+/// machine function. Outside the parallel part: the module's function of that
+/// name, else created and defined at once. In the parallel part the module
+/// does not change: the function is created without a name and outside the
+/// module, and when all functions are compiled it gets its name, joins the end
+/// of the module and is defined, in the order in which the serial pipeline
+/// creates such functions (their first uses).
 LLVM_ABI Function *
 getOrCreateOnFirstUse(Module &M, StringRef Name,
-                      function_ref<Function *(Module &, StringRef)> Create,
+                      function_ref<Function *(Module *, StringRef)> Create,
                       std::function<void(Function &)> Define);
 
 } // end namespace pcg

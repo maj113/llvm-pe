@@ -45,6 +45,7 @@
 #include "llvm/ADT/StringMap.h"
 #include "llvm/Analysis/AssumptionCache.h"
 #include "llvm/Analysis/TargetLibraryInfo.h"
+#include "llvm/CodeGen/GCMetadata.h"
 #include "llvm/CodeGen/GlobalISel/CallLowering.h"
 #include "llvm/CodeGen/MachineFunction.h"
 #include "llvm/CodeGen/MachineModuleInfo.h"
@@ -53,6 +54,8 @@
 #include "llvm/CodeGen/TargetRegisterInfo.h"
 #include "llvm/CodeGen/TargetSubtargetInfo.h"
 #include "llvm/IR/DiagnosticHandler.h"
+#include "llvm/IR/DiagnosticInfo.h"
+#include "llvm/IR/DiagnosticPrinter.h"
 #include "llvm/IR/Function.h"
 #include "llvm/IR/GlobalAlias.h"
 #include "llvm/IR/Instructions.h"
@@ -60,9 +63,11 @@
 #include "llvm/IR/LLVMContext.h"
 #include "llvm/IR/LegacyPassManager.h"
 #include "llvm/IR/Module.h"
+#include "llvm/IR/OptBisect.h"
 #include "llvm/IR/PassTimingInfo.h"
 #include "llvm/IR/PrintPasses.h"
 #include "llvm/IR/RuntimeLibcalls.h"
+#include "llvm/IR/Verifier.h"
 #include "llvm/MC/MCContext.h"
 #include "llvm/Pass.h"
 #include "llvm/Support/CommandLine.h"
@@ -152,6 +157,9 @@ struct Phase {
   std::vector<CreatedOnUse> Created;
   StringMap<unsigned> CreatedByName;
   std::vector<SmallVector<unsigned, 2>> Uses;
+  /// The diagnostics of each function's compilation (severity and text), given
+  /// to the context's handler afterwards in serial order.
+  std::vector<SmallVector<std::pair<DiagnosticSeverity, std::string>, 0>> Diags;
   /// Guards the module's function list and the pipelines being built.
   std::mutex ModuleMutex;
   /// With the profile: the earlier functions each function read, and when it
@@ -251,6 +259,7 @@ public:
     AU.addRequired<PhysicalRegisterUsageInfoWrapperLegacy>();
     AU.addPreserved<PhysicalRegisterUsageInfoWrapperLegacy>();
     AU.addRequired<AssumptionCacheTracker>();
+    AU.addRequired<GCModuleInfo>();
     AU.addRequired<TargetLibraryInfoWrapperPass>();
   }
 
@@ -286,6 +295,10 @@ void TargetPassConfig::beginPCGRange() {
       PCG.reset();
       return;
     }
+    // The verifier runs here, before the IR passes of the range: its
+    // cross-function checks need one instance to see every function.
+    if (!DisableVerify)
+      addPass(createVerifierPass());
     addPass(new RecordOrderPass(PCG));
   }
   if (Role != PCGRole::Serial)
@@ -373,7 +386,7 @@ bool pcg::hasCodeGenFnAttr(const Function &F, StringRef Kind) {
 
 Function *
 pcg::getOrCreateOnFirstUse(Module &M, StringRef Name,
-                           function_ref<Function *(Module &, StringRef)> Create,
+                           function_ref<Function *(Module *, StringRef)> Create,
                            std::function<void(Function &)> Define) {
   // The module's names do not change in the parallel part: reading them is
   // safe there.
@@ -381,7 +394,7 @@ pcg::getOrCreateOnFirstUse(Module &M, StringRef Name,
   Phase *Ph = Active;
   if (F || !Ph || CurIdx == ~0u) {
     if (!F) {
-      F = Create(M, Name);
+      F = Create(&M, Name);
       Define(*F);
     }
     return F;
@@ -389,7 +402,7 @@ pcg::getOrCreateOnFirstUse(Module &M, StringRef Name,
   std::lock_guard<std::mutex> Lock(Ph->ModuleMutex);
   auto [It, New] = Ph->CreatedByName.try_emplace(Name, Ph->Created.size());
   if (New)
-    Ph->Created.push_back({Create(M, ""), Name.str(), std::move(Define)});
+    Ph->Created.push_back({Create(nullptr, ""), Name.str(), std::move(Define)});
   Ph->Uses[CurIdx].push_back(It->second);
   return Ph->Created[It->second].F;
 }
@@ -403,9 +416,20 @@ static const char *serialReason(const Module &M, const MachineModuleInfo &MMI,
   const LLVMContext &C = M.getContext();
   if (C.getLLVMRemarkStreamer() || C.getDiagHandlerPtr()->isAnyRemarkEnabled())
     return "optimization remarks";
+  // Instruction selection changes the target machine's optimization level
+  // and fast instruction selection for a function it skips (optnone, opt
+  // bisect) or that has a swiftasync argument.
+  if (C.getOptPassGate().isEnabled())
+    return "opt-bisect";
   for (const Function &F : M) {
     if (F.isDeclaration())
       continue;
+    if (F.hasOptNone())
+      return "optnone function";
+    if (any_of(F.args(), [](const Argument &A) {
+          return A.hasAttribute(Attribute::SwiftAsync);
+        }))
+      return "swiftasync argument";
     if (F.hasGC())
       return "garbage collected function";
     if (F.hasFnAttribute(Attribute::SafeStack) ||
@@ -516,6 +540,7 @@ bool RunPass::runOnModule(Module &M) {
   Ph.Users.resize(N);
   Ph.Attrs.resize(N);
   Ph.Uses.resize(N);
+  Ph.Diags.resize(N);
   if (Ph.Profile) {
     Ph.Reads.resize(N);
     Ph.FirstRead.assign(N, -1.0);
@@ -611,7 +636,14 @@ bool RunPass::runOnModule(Module &M) {
 
   Ph.Concurrent = Threads > 1;
   if (Ph.Concurrent) {
-    M.getContext().setConcurrent(true);
+    M.getContext().setConcurrent(true, [](const DiagnosticInfo &DI) {
+      std::string Text;
+      raw_string_ostream OS(Text);
+      DiagnosticPrinterRawOStream DP(OS);
+      DI.print(DP);
+      assert(CurIdx != ~0u && "diagnostic outside a function's compilation");
+      Active->Diags[CurIdx].emplace_back(DI.getSeverity(), std::move(Text));
+    });
     MMI.setConcurrent(true);
     MMI.getContext().setConcurrent(true);
   }
@@ -642,6 +674,9 @@ bool RunPass::runOnModule(Module &M) {
   for (unsigned I = 0; I != N; ++I)
     for (const std::string &Kind : Ph.Attrs[I])
       Order[I]->addFnAttr(Kind);
+  for (unsigned I = 0; I != N; ++I)
+    for (auto &[Severity, Text] : Ph.Diags[I])
+      M.getContext().diagnose(DiagnosticInfoGeneric(Text, Severity));
   // The serial pipeline creates (names, appends and defines) each function
   // created on first use at its first use.
   std::vector<bool> Placed(Ph.Created.size());
@@ -650,7 +685,6 @@ bool RunPass::runOnModule(Module &M) {
       if (!Placed[C]) {
         Placed[C] = true;
         Phase::CreatedOnUse &H = Ph.Created[C];
-        H.F->removeFromParent();
         M.getFunctionList().push_back(H.F);
         H.F->setName(H.Name);
         H.Define(*H.F);

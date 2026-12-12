@@ -20,15 +20,19 @@
 #define LLVM_LIB_IR_CONCURRENTCONTEXT_H
 
 #include <atomic>
+#include <functional>
 #include <mutex>
 
 namespace llvm {
 
+class DiagnosticInfo;
 class LLVMContext;
 
 struct ConcurrentContextState {
   std::recursive_mutex Lock;
   bool Concurrent = false;
+  /// Takes the diagnostics while concurrent (LLVMContext::setConcurrent).
+  std::function<void(const DiagnosticInfo &)> DiagnosticSink;
   /// Counts concurrent phases: per-thread caches of a phase start empty.
   unsigned Epoch = 0;
 };

@@ -90,7 +90,11 @@ char GCModuleInfo::ID = 0;
 
 GCModuleInfo::GCModuleInfo() : ImmutablePass(ID) {}
 
+GCModuleInfo::GCModuleInfo(GCModuleInfo &Main) : ImmutablePass(ID), Main(&Main) {}
+
 GCFunctionInfo &GCModuleInfo::getFunctionInfo(const Function &F) {
+  if (Main)
+    return Main->getFunctionInfo(F);
   assert(!F.isDeclaration() && "Can only get GCFunctionInfo for a definition!");
   assert(F.hasGC());
 
@@ -114,6 +118,8 @@ void GCModuleInfo::clear() {
 // -----------------------------------------------------------------------------
 
 GCStrategy *GCModuleInfo::getGCStrategy(const StringRef Name) {
+  if (Main)
+    return Main->getGCStrategy(Name);
   // TODO: Arguably, just doing a linear search would be faster for small N
   auto NMI = GCStrategyMap.find(Name);
   if (NMI != GCStrategyMap.end())

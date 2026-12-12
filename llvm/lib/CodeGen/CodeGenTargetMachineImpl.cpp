@@ -16,6 +16,7 @@
 #include "llvm/Analysis/TargetLibraryInfo.h"
 #include "llvm/CodeGen/AsmPrinter.h"
 #include "llvm/CodeGen/BasicTTIImpl.h"
+#include "llvm/CodeGen/GCMetadata.h"
 #include "llvm/CodeGen/MachineModuleInfo.h"
 #include "llvm/CodeGen/ParallelMachineCodeGen.h"
 #include "llvm/CodeGen/Passes.h"
@@ -139,6 +140,7 @@ createParallelCodeGenWorker(CodeGenTargetMachineImpl &TM, Module &M,
       Main.getAnalysis<PhysicalRegisterUsageInfoWrapperLegacy>().getPRUI()));
   FPM->add(
       new AssumptionCacheTracker(Main.getAnalysis<AssumptionCacheTracker>()));
+  FPM->add(new GCModuleInfo(Main.getAnalysis<GCModuleInfo>()));
   FPM->add(new TargetLibraryInfoWrapperPass(
       Main.getAnalysis<TargetLibraryInfoWrapperPass>().getTLI(*M.begin())));
   addTargetLibraryPasses(TM, *FPM, PassConfig);

@@ -218,12 +218,12 @@ static std::string getFrameHelperName(SmallVectorImpl<unsigned> &Regs,
   return RegStream.str();
 }
 
-/// Create a Function for the unique frame helper with the given name (or
-/// without a name: see getOrCreateFrameHelper).
-static Function *createFrameHelperFunction(Module &M, StringRef Name) {
-  LLVMContext &C = M.getContext();
+/// Create a Function for the unique frame helper with the given name in \p M
+/// (or nameless and outside a module: see getOrCreateFrameHelper).
+static Function *createFrameHelperFunction(LLVMContext &C, Module *M,
+                                           StringRef Name) {
   Function *F = Function::Create(FunctionType::get(Type::getVoidTy(C), false),
-                                 Function::ExternalLinkage, Name, &M);
+                                 Function::ExternalLinkage, Name, M);
   assert(F && "Function was null!");
 
   // llvm-pe: the helpers are local to the image. Default visibility exports
@@ -449,7 +449,10 @@ static Function *getOrCreateFrameHelper(Module *M, MachineModuleInfo *MMI,
   // llvm-pe: parallel machine code generation names and defines the helper
   // after its parallel part.
   return pcg::getOrCreateOnFirstUse(
-      *M, Name, createFrameHelperFunction,
+      *M, Name,
+      [&C = M->getContext()](Module *Into, StringRef N) {
+        return createFrameHelperFunction(C, Into, N);
+      },
       [MMI, Regs = SmallVector<unsigned, 8>(Regs.begin(), Regs.end()), Type,
        FpOffset](Function &F) mutable {
         defineFrameHelper(F, MMI, Regs, Type, FpOffset);
