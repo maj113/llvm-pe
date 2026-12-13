@@ -2,16 +2,23 @@
 
 The release workflow (`.github/workflows/windows-toolchain-release.yml`) builds clang and lld with PGO from these
 indexed profiles (`LLVM_PROFDATA_FILE`), so a release runs one build stage and no training. They are stored
-xz-compressed (64 MB and 48 MB as profiles); the workflow decompresses them.
+xz-compressed (68 MB and 53 MB as profiles); the workflow decompresses them.
 
 | File | Toolchain | Trained on |
 |---|---|---|
 | `windows-x86_64.profdata.xz` | the Windows job (clang-cl, lld-link, llvm-lib) | MaiCord's Windows client (clang for x86-64, lld-link's full-LTO link), its Linux client cross-built on Windows (clang for x86-64 Linux, ld.lld's LTO link) and its Android image (clang -Oz for arm64, ld.lld) |
-| `linux-x86_64.profdata.xz` | the Linux job (clang, ld.lld, llvm-ar) | MaiCord's Linux client built on Linux (`tools/build.sh`: clang and ld.lld's LTO link), and its link once more |
+| `linux-x86_64.profdata.xz` | the Linux job (clang, ld.lld, llvm-ar) | MaiCord's Linux client built on Linux (`tools/build.sh`: clang and ld.lld's LTO link) |
 
-Both come from the source of toolchain-2026.12.09.1 (8473b9617) and MaiCord's build tool at 011cbf1b8. They are not
-sparse: a function the training never ran has a count of zero, so the compiler optimizes it for size as cold code.
-The toolchain is then smaller than one built without PGO, and the paths MaiCord's builds run keep the speed.
+Both come from the source of the release (toolchain/wave25-rc 681fc14547) and MaiCord at cf4a68841, with each LTO link
+on 8 code generation threads (`/opt:lldltocgthreads=8`, `--lto-cg-threads=8`), as MaiCord's pin of this release links.
+A training with serial links gave the same option-off links and 0-4% slower 8-thread links. The profiles are not
+sparse: a function the training never ran has a count of zero, so the compiler optimizes it for size as cold code. The
+toolchain is then smaller than one built without PGO, and the paths MaiCord's builds run keep the speed.
+
+lld ends a link with TerminateProcess (Linux: `_exit`), which skips the profile runtime's exit hook: without
+`LLD_IN_TEST=1` in the training's environment, lld writes no profile, and the link is trained only through the code
+it shares with clang's compiles (so it was until toolchain-2026.12.10). `LLD_IN_TEST=1` runs the link once and returns
+from main; the output is the same.
 
 The training must compile LLVM as the release job does, in two ways:
 - The same C++ library headers, since their inline code is part of the control flow that PGO hashes: on Windows,
@@ -34,9 +41,11 @@ changes (6,192 commits) left about half of the gain. Train again with each rebas
 grows. To train:
 
 1. Check out the fork at the job's path and build the release configuration there with the job's bootstrap,
-   `LLVM_BUILD_INSTRUMENTED=IR`, `LLVM_PROFILE_DATA_DIR` and without LTO, in the toolset environment above. The
-   bootstrap needs compiler-rt's profile runtime in its resource directory (`clang_rt.profile.lib`,
-   `libclang_rt.profile.a`) for the link.
+   `LLVM_BUILD_INSTRUMENTED=IR`, `LLVM_PROFILE_DATA_DIR` and without LTO, in the toolset environment above, with
+   `-fprofile-update=atomic` in the C and C++ flags (a link with parallel machine code generation runs the passes on
+   several threads; plain counters lose counts). The bootstrap needs compiler-rt's profile runtime in its resource
+   directory (`clang_rt.profile.lib`, `libclang_rt.profile.a`) for the link.
 2. Build MaiCord with that toolchain in a directory named `toolchain-<pinned tag>/bin` (the build tool gives the
-   fork's options only to a toolchain under that name), clean, for each system above.
+   fork's options only to a toolchain under that name), clean, for each system above, with `LLD_IN_TEST=1` in the
+   environment.
 3. `llvm-profdata merge -o <file> <dir>/*.profraw`, then `xz -9e <file>`.
